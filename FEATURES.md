@@ -39,3 +39,5 @@ npm run e2e -- --aicat ../aicat --only wecom-local-ui
 使用独立 Python/OpenSSL 合成加密 DB/WAL、实际NPM包与Bun、Room、调度、HTTP MCP；模型与发送脚本为协议边界替身，不访问真实账号、不显示原生窗口。检查首次跳历史/后续续读、64位ID、WAL、损坏/锚点/错误密钥、确认失败、重推、触发、权限和发送状态；保存报告、日志及截图。
 
 需要用户明确指定账号、会话并授权后才使用 *-live 入口：wecom-local-live.py 验证真实只读库；wecom-local-initialize-live.cjs 验证真实Profile与一次查询；wecom-local-send-live.py 会真实发送；wecom-local-agent-live.py 仅观察任务及回流。真实窗口与真实送达不能由后台替身结果代替。
+
+客户端读取状态码的中英文恢复提示在 package.json 的 aicat.statusMessages 中声明，由 aicat 通用宿主按界面语言显示；扩展不向主仓库加入平台错误表。UI 场景使用合成数据库触发真实读取错误并验证恢复，也通过真实 MCP、脚本替身和 Room 回执验证外发状态即时显示。

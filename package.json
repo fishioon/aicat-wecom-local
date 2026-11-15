@@ -59,7 +59,47 @@
         "type": "secret",
         "required": true
       }
-    ]
+    ],
+    "statusMessages": {
+      "zh-Hans": {
+        "LOCAL_DATABASE_READ_FAILED": "无法读取本地数据库，请检查目录和密钥。",
+        "LOCAL_DATABASE_OPEN_FAILED": "无法读取本地数据库，请检查目录和密钥。",
+        "DATABASE_INTEGRITY_CHECK_FAILED": "数据库校验失败，请检查密钥和文件。",
+        "SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR": "数据库文件不可用或超出大小限制。",
+        "SOURCE_CHANGED_DURING_SNAPSHOT": "数据库正在变化，稍后自动重试。",
+        "DATABASE_IDENTITY_CHANGED_CURSOR_REJECTED": "数据库与读取进度不匹配，请恢复原数据库或更换来源。",
+        "DATABASE_RESET_CURSOR_REJECTED": "数据库与读取进度不匹配，请恢复原数据库或更换来源。",
+        "INVALID_CURSOR": "读取进度不可用，已暂停读取。",
+        "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。",
+        "INVALID_MESSAGE_OR_OVERSIZED_CONTENT": "消息格式不受支持或内容过大，已暂停读取。",
+        "INVALID_MESSAGE_TIMESTAMP": "消息格式不受支持或内容过大，已暂停读取。",
+        "_KEY": "数据库密钥无效，请重新配置。",
+        "ABSOLUTE_LOCAL_PATH_REQUIRED": "请重新配置本地账号与数据库目录。",
+        "INVALID_ACCOUNT_ID": "请重新配置本地账号与数据库目录。",
+        "LOCAL_SQLITE_UNAVAILABLE": "数据库组件不可用，请重新安装 aicat。",
+        "HOST_ALREADY_RUNNING": "本地读取器已在运行，请关闭其他实例后重试。",
+        "INVALID_HOST_LOCK": "本地读取器状态不可用，请检查本机状态文件。"
+      },
+      "en": {
+        "LOCAL_DATABASE_READ_FAILED": "Cannot read the local database. Check the directory and key.",
+        "LOCAL_DATABASE_OPEN_FAILED": "Cannot read the local database. Check the directory and key.",
+        "DATABASE_INTEGRITY_CHECK_FAILED": "Database validation failed. Check the key and files.",
+        "SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR": "The database file is unavailable or exceeds the size limit.",
+        "SOURCE_CHANGED_DURING_SNAPSHOT": "The database is changing. Retrying shortly.",
+        "DATABASE_IDENTITY_CHANGED_CURSOR_REJECTED": "The database no longer matches the saved progress. Restore the original database or configure another source.",
+        "DATABASE_RESET_CURSOR_REJECTED": "The database no longer matches the saved progress. Restore the original database or configure another source.",
+        "INVALID_CURSOR": "Saved progress is unavailable. Reading is paused.",
+        "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused.",
+        "INVALID_MESSAGE_OR_OVERSIZED_CONTENT": "Message format is unsupported or content is too large. Reading is paused.",
+        "INVALID_MESSAGE_TIMESTAMP": "Message format is unsupported or content is too large. Reading is paused.",
+        "_KEY": "The database key is invalid. Configure it again.",
+        "ABSOLUTE_LOCAL_PATH_REQUIRED": "Configure the local account and database directory again.",
+        "INVALID_ACCOUNT_ID": "Configure the local account and database directory again.",
+        "LOCAL_SQLITE_UNAVAILABLE": "The database component is unavailable. Reinstall aicat.",
+        "HOST_ALREADY_RUNNING": "The local reader is already running. Close other instances and retry.",
+        "INVALID_HOST_LOCK": "Local reader state is unavailable. Check the local state files."
+      }
+    }
   },
   "repository": {
     "type": "git",

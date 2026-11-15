@@ -73,6 +73,9 @@ async function main() {
     const initializer = path.join(root, "initialize.ts");
     fs.writeFileSync(initializer, 'import {run} from ' + JSON.stringify(path.resolve("e2e/wecom-local-initialize.ts")) + '; await run(' + JSON.stringify(fixture) + ',' + JSON.stringify(root) + ');');
     const calls = () => fs.existsSync(path.join(root,"initialization-calls")) ? fs.readFileSync(path.join(root,"initialization-calls"),"utf8").trim().split("\n").length : 0;
+    const sendScript = path.join(root, "send-fixture");
+    const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+    fs.writeFileSync(sendScript, "#!/bin/sh\n/bin/cat >/dev/null\nprintf 'send\\n' >> " + quote(path.join(root, "script-calls")) + "\n", { mode: 0o700 });
     const previewFile = path.join(root, "preview-url");
     const log = fs.openSync(path.join(root, "app.log"), "w");
     proc = spawn(binary, ["--home", home], {
@@ -81,6 +84,7 @@ async function main() {
         ...process.env,
         AICAT_E2E_BACKGROUND: "1",
         AICAT_E2E_WECOM_INITIALIZER: initializer,
+        AICAT_E2E_WECOM_SEND_SCRIPT: sendScript,
         AICAT_E2E_PREVIEW: previewFile,
         AICAT_E2E_OS_STATE: osState,
       },
@@ -142,6 +146,50 @@ async function main() {
     await wait(async()=> (await rpc("ReadRoomByID",[rooms[0].id])).settings.sendTarget==="Synthetic group");
     await page.screenshot({path:path.join(root,"client-room.png"),fullPage:true});
     report.checks.push("real encrypted SQLite/WAL reader imports into unified Rooms with safe defaults; client search name and prompt are Room settings");
+    const room = await rpc("ReadRoomByID", [rooms[0].id]);
+    await rpc("UpdateRoomSettings", [room.id, { ...room.settings, allowOutbound: true }]);
+    const outbound = "MCP-ui-status-" + "消息\n".repeat(2200);
+    const response = await fetch("http://127.0.0.1:" + port + "/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + fs.readFileSync(path.join(home, "mcp-token"), "utf8").trim() },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "ui-status", method: "tools/call", params: { name: "messages_send", arguments: { channel: "wecom-local", event: {
+        specversion: "1.0", id: "ui-status-send", source: "aicat-agent://mcp", type: "org.aicat.message.send.requested.v1", datacontenttype: "application/json",
+        data: { action: "send", roomid: room.conversation, msgtype: "text", text: { content: outbound } },
+      } } } }),
+    });
+    assert.equal(response.status, 200);
+    const envelope = await response.json();
+    const receipt = envelope.result.structuredContent || JSON.parse(envelope.result.content[0].text);
+    assert.equal(receipt.status, "sent");
+    assert(receipt.parts.length > 1);
+    await wait(async () => (await page.locator("#messages-page").innerText()).includes("MCP-ui-status-"));
+    assert.equal((await rpc("ReadRoomByID", [room.id])).messages.find((row) => row.msgid === "ui-status-send").delivery.status, "sent");
+    await page.screenshot({ path: path.join(root, "mcp-room-status.png"), fullPage: true });
+    report.checks.push("real authenticated MCP sends Unicode parts through the package script fixture; persisted Room receipt and unified message UI refresh without a manual send form");
+    await page.locator("#nav-extensions").click();
+    await page.locator("#extension-wecom-local").click();
+    const databaseFile = path.join(fixture, "database/message.db");
+    const databaseBytes = fs.readFileSync(databaseFile);
+    try {
+      fs.writeFileSync(databaseFile, Buffer.alloc(4096));
+      const errorCode = await wait(async () => (await rpc("State")).messageChannels["wecom-local"].error);
+      const statusMessages = JSON.parse(fs.readFileSync("package.json", "utf8")).aicat.statusMessages;
+      assert(statusMessages["zh-Hans"][errorCode], errorCode);
+      await wait(async () => (await page.locator("#wecom-local-status").innerText()).includes(statusMessages["zh-Hans"][errorCode]));
+      await page.locator("#nav-settings").click();
+      await page.locator("#preference-language-en").click();
+      await page.locator("#nav-extensions").click();
+      await wait(async () => (await page.locator("#wecom-local-status").innerText()).includes(statusMessages.en[errorCode]));
+      await page.screenshot({ path: path.join(root, "read-error-en.png"), fullPage: true });
+    } finally {
+      fs.writeFileSync(databaseFile, databaseBytes);
+    }
+    await wait(async () => (await rpc("State")).messageChannels["wecom-local"].phase === "connected");
+    await page.locator("#nav-settings").click();
+    await page.locator("#preference-language-zh-Hans").click();
+    await page.locator("#nav-extensions").click();
+    report.checks.push("actual encrypted-database read failures use extension-owned Chinese/English recovery messages; restoring the synthetic database resumes reading");
+
     await page.locator("#nav-extensions").click();await page.locator("#extension-wecom-local").click();
     await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="stopped");
     const queried=calls();await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");assert.equal(calls(),queried);
