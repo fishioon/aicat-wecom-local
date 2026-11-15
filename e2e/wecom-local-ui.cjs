@@ -1,0 +1,175 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const {createHash} = require("node:crypto");
+const { chromium } = require(process.env.AICAT_PLAYWRIGHT || "playwright");
+const binary = path.resolve(process.argv[2] || "bin/aicat-e2e");
+const fixture = path.resolve(process.argv[3]);
+const accountId = JSON.parse(fs.readFileSync(path.join(fixture, "fixture-key.json"))).accountId || "synthetic-account";
+const expectedMessages =
+  JSON.parse(fs.readFileSync(path.join(fixture, "report.json")))
+    .fixtureMessages ?? 9;
+const root = path.resolve(
+  process.argv[4] || "build/wecom-local-ui-" + Date.now(),
+);
+fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+const home = path.join(root, "home");
+fs.mkdirSync(home, { mode: 0o700 });
+const osState = path.join(root, "os-state.json");
+fs.writeFileSync(
+  osState,
+  JSON.stringify({ trusted: false, available: false, taken: false }),
+);
+const report = {
+  passed: false,
+  command: process.argv.join(" "),
+  binarySHA256: createHash("sha256").update(fs.readFileSync(binary)).digest("hex"),
+  checks: [],
+  initializationTransport: "Synthetic CGI3029 boundary; real Bun TS crypto, SQLite3MC snapshot verification, Go bindings and private storage",
+  coverage:
+    "Headless Chromium with hidden e2e native app; real TS reader and Room service; no WKWebView pointer or native-window acceptance.",
+};
+let proc, browser, preview, token;
+const errors = [];
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+async function wait(fn) {
+  const deadline = Date.now() + 25000;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (e) {
+      last = e;
+    }
+    await pause(100);
+  }
+  throw Error("timeout " + (last?.message || fn.toString()));
+}
+async function rpc(method, args = []) {
+  const response = await fetch(preview + "/rpc", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Aicat-Preview": token },
+    body: JSON.stringify({ method: "Desktop." + method, args }),
+  });
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error);
+  return value;
+}
+async function main() {
+  try {
+    const net = require("node:net");
+    const listener = net.createServer();
+    await new Promise((r) => listener.listen(0, "127.0.0.1", r));
+    const port = listener.address().port;
+    await new Promise((r) => listener.close(r));
+    fs.writeFileSync(
+      path.join(home, "aicat.yaml"),
+      `gateway:\n  addr: 127.0.0.1:${port}\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n`,
+    );
+    const modeFile = path.join(root, "initialization-mode");
+    fs.writeFileSync(modeFile, "transport-failure");
+    const initializer = path.join(root, "initialize.ts");
+    fs.writeFileSync(initializer, 'import {run} from ' + JSON.stringify(path.resolve("e2e/wecom-local-initialize.ts")) + '; await run(' + JSON.stringify(fixture) + ',' + JSON.stringify(root) + ');');
+    const calls = () => fs.existsSync(path.join(root,"initialization-calls")) ? fs.readFileSync(path.join(root,"initialization-calls"),"utf8").trim().split("\n").length : 0;
+    const previewFile = path.join(root, "preview-url");
+    const log = fs.openSync(path.join(root, "app.log"), "w");
+    proc = spawn(binary, ["--home", home], {
+      stdio: ["ignore", log, log],
+      env: {
+        ...process.env,
+        AICAT_E2E_BACKGROUND: "1",
+        AICAT_E2E_WECOM_INITIALIZER: initializer,
+        AICAT_E2E_PREVIEW: previewFile,
+        AICAT_E2E_OS_STATE: osState,
+      },
+    });
+    fs.closeSync(log);
+    await wait(() => {
+      if (proc.exitCode !== null) throw Error("app exited");
+      return fs.existsSync(previewFile);
+    });
+    const url = new URL(fs.readFileSync(previewFile, "utf8"));
+    preview = url.origin;
+    token = url.searchParams.get("token");
+    browser = await chromium.launch({
+      headless: true,
+      executablePath:
+        process.env.AICAT_CHROMIUM ||
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    });
+    const page = await browser.newPage({
+      viewport: { width: 1180, height: 900 },
+    });
+    page.on("pageerror", (e) => errors.push(e.message));
+    await rpc("SetPreferences", [{ language: "zh-Hans", theme: "light" }]);
+    await page.goto(url.href);
+    await page.locator("#nav-extensions").click();
+    await page.locator("#extension-wecom-local").click();
+    assert.equal(await page.locator("#extension-wecom").count(),1);
+    await page.locator("#extension-install").click();
+    await wait(async()=> (await rpc("State")).extensions.find(x=>x.id==="wecom-local").installed);
+    await page.locator("#native-channel-settings").waitFor();
+    assert.equal(await page.locator("#native-channel-settings details").getAttribute("open"),null);
+    assert.equal(await page.locator('[id*="agent-enabled"],[id*="agent-binary"]').count(),0);
+    report.checks.push("client installs a real NPM bundle; advanced platform fields are collapsed and no Codex configuration is present");
+    for(const mode of ["transport-failure","wrong-account","wrong-key","missing-login","permission-denied"]){
+      fs.writeFileSync(modeFile,mode);
+      const before=calls();
+      await assert.rejects(rpc("SetExtensionEnabled",["wecom-local",true]));
+      assert.equal((await rpc("State")).extensions.find(x=>x.id==="wecom-local").enabled,false);
+      assert(!fs.existsSync(path.join(home,"credentials/wecom-local.json")));
+      await pause(150);assert(calls()-before<=1);
+    }
+    report.checks.push("failed profile, server binding or encrypted DB verification keeps extension disabled, leaves no credentials and never automatically repeats the query");
+    fs.writeFileSync(modeFile,"compressed");
+    const identity=createHash("sha256").update(accountId+"\0"+path.join(fixture,"database")).digest("hex");
+    fs.mkdirSync(path.join(home,"state/wecom-local"),{recursive:true});
+    fs.writeFileSync(path.join(home,"state/wecom-local","cursor-"+identity+".json"),JSON.stringify({version:1,identity,position:"0",anchor:""}));
+    const before=calls();await page.locator("#feature-wecom-local").click();
+    await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");
+    assert.equal(calls(),before+1);
+    const credentialFile=path.join(home,"credentials/wecom-local.json"),saved=JSON.parse(fs.readFileSync(credentialFile)),key=saved.values.key;
+    assert.equal(Buffer.from(key,"base64").length,16);
+    assert.equal(fs.statSync(credentialFile).mode&0o777,0o600);
+    assert(!JSON.stringify(await rpc("State")).includes(key));
+    assert(!fs.readFileSync(path.join(home,"aicat.yaml"),"utf8").includes(key));
+    await wait(async()=> (await rpc("ListRooms")).length>0);
+    const rooms=await rpc("ListRooms");assert(rooms.every(x=>!x.settings.automatic&&!x.settings.allowOutbound));
+    await page.locator("#nav-messages").click();await page.locator('[data-room-id="'+rooms[0].id+'"]').click();
+    await page.locator("#room-settings-toggle").click();await page.locator("#room-send-target").fill("Synthetic group");await page.locator("#room-advanced > summary").click();await page.locator("#room-prompt").fill("Room test prompt");await page.locator("#room-settings-save").click();
+    await wait(async()=> (await rpc("ReadRoomByID",[rooms[0].id])).settings.sendTarget==="Synthetic group");
+    await page.screenshot({path:path.join(root,"client-room.png"),fullPage:true});
+    report.checks.push("real encrypted SQLite/WAL reader imports into unified Rooms with safe defaults; client search name and prompt are Room settings");
+    await page.locator("#nav-extensions").click();await page.locator("#extension-wecom-local").click();
+    await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="stopped");
+    const queried=calls();await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");assert.equal(calls(),queried);
+    await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="stopped");
+    assert.equal((await rpc("State")).messageChannels.wecom.phase,"stopped");
+    assert(!fs.readFileSync(path.join(root,"app.log"),"utf8").includes(key));assert.deepEqual(errors,[]);
+    report.checks.push("reenabling validates the saved key without another server query; stopping client leaves BOT stopped and Room history intact");
+    report.passed = true;
+  } finally {
+    await browser?.close();
+    if (proc && proc.exitCode === null) {
+      const done = new Promise((r) => proc.once("exit", r));
+      proc.kill("SIGTERM");
+      await Promise.race([
+        done,
+        pause(10000).then(() => {
+          if (proc.exitCode === null) proc.kill("SIGKILL");
+        }),
+      ]);
+    }
+    fs.writeFileSync(
+      path.join(root, "report.json"),
+      JSON.stringify(report, null, 2) + "\n",
+    );
+    console.log(root);
+  }
+}
+main().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

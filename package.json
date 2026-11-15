@@ -1,0 +1,76 @@
+{
+  "name": "@aicat/wecom-local",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "index.ts",
+    "prepare.mjs",
+    "prepare.d.mts",
+    "source.ts",
+    "content.ts",
+    "sqlite.ts",
+    "sender.ts",
+    "send.applescript",
+    "initialize.ts",
+    "key-protocol.ts",
+    "validate.ts"
+  ],
+  "aicat": {
+    "api": 1,
+    "id": "wecom-local",
+    "entry": "index.ts",
+    "prepare": "prepare.mjs",
+    "identityFields": [
+      "accountId",
+      "dataDir"
+    ],
+    "selfField": "accountId",
+    "sendTargetLabel": "客户端唯一会话搜索名",
+    "capabilities": {
+      "send": true,
+      "native": [
+        "wecom-local"
+      ]
+    },
+    "room": {
+      "automatic": false,
+      "allowOutbound": false,
+      "mode": "conversation",
+      "trigger": {
+        "all": true
+      }
+    },
+    "fields": [
+      {
+        "key": "accountId",
+        "label": "本地账号 ID",
+        "type": "string",
+        "required": true
+      },
+      {
+        "key": "dataDir",
+        "label": "数据库目录",
+        "type": "directory",
+        "required": true
+      },
+      {
+        "key": "key",
+        "label": "Base64 数据库密钥",
+        "type": "secret",
+        "required": true
+      }
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fishioon/aicat-wecom-local.git"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "e2e": "python3 e2e/run.py"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "typescript": "5.9.3"
+  }
+}
