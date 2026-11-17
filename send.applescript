@@ -25,6 +25,18 @@ on run
    delay 1.5
    key code 36
    delay 1
+   set titles to {}
+   try
+    set chat to splitter group 1 of splitter group 1 of window 1
+    set edge to item 1 of (position of splitter 1 of chat as list)
+    repeat with field in (text fields of chat)
+     if item 1 of (position of field as list) > edge then set end of titles to (value of field as text)
+    end repeat
+    repeat with label in (static texts of chat)
+     if item 1 of (position of label as list) > edge then set end of titles to (value of label as text)
+    end repeat
+   end try
+   if titles does not contain targetName then error "LOCAL_SEND_TARGET_MISMATCH"
   end tell
  end tell
  set the clipboard to messageText

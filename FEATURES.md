@@ -8,7 +8,7 @@
 
 高级设置默认折叠，仅公开 accountId/dataDir 与私有 key；无 Codex、自动处理、model、prompt 或会话规则。公开字段在 extensions.wecom-local.settings，密钥在 credentials/wecom-local.json 的 values（0600），通过 stdin 交包，不写 YAML、Room、日志或参数。真实原生启用的隐私授权与 headless 验证分别验收。
 
-收到新消息后，进入「消息」选择 Room。每个私聊/群聊一个 Room，按账号及数据目录隔离。Room 设置控制自动处理、Room prompt、model、触发条件与客户端唯一会话搜索名。包内不声明 Room 模板，新 Room 使用 aicat 默认值：不自动处理，仅开启 Chat 模式。Agent 固定 Codex app-server，无渠道级选择。
+收到新消息后，进入「消息」选择 Room。每个私聊/群聊一个 Room，按账号及数据目录隔离。Room 设置控制自动处理、Room prompt、model 与触发条件；发送寻址由插件自行完成，Room 里没有外发名称设置。包内不声明 Room 模板，新 Room 使用 aicat 默认值：不自动处理，仅开启 Chat 模式。Agent 固定 Codex app-server，无渠道级选择。
 
 ## 读取与恢复
 
@@ -22,9 +22,9 @@
 
 ## 回复
 
-Agent 通过 aicat HTTP MCP 的 `messages_send({target_room_id, text, reply_to?})` 发送；每次调用只发送一次并返回回执。aicat 用 Room 保存的客户端唯一会话搜索名作为 search_name 交给本包，未配置时脚本不执行，回执不为 sent；宿主不从数字ID猜名称。`reply_to` 只有在目标 Room 的平台消息中存在时才转交，本包当前不使用它。包内 send.applescript 使用搜索、粘贴、回车，需要真实客户端登录、可用桌面与辅助功能权限，会使用窗口和剪贴板。
+Agent 通过 aicat HTTP MCP 的 `messages_send({target_room_id, text, reply_to?})` 发送；每次调用只发送一次并返回回执。aicat 只把会话 ID（roomid）和正文交给本包；本包用与会话展示相同的本地资料（私聊取对方的备注/名称，群聊取群名）解析搜索名称。解析不到时以 LOCAL_SEND_TARGET_UNKNOWN 失败，不执行脚本，回执不为 sent。`reply_to` 只有在目标 Room 的平台消息中存在时才转交，本包当前不使用它。包内 send.applescript 搜索该名称并回车打开会话，读取聊天区标题；标题不完全等于该名称时以 LOCAL_SEND_TARGET_MISMATCH 失败，不粘贴正文；一致才粘贴并回车。脚本需要真实客户端登录、可用桌面与辅助功能权限，会使用窗口和剪贴板。名称重复或客户端标题与本地资料不一致时无法发送。
 
-发送脚本串行，12秒超时。正常结束返回 sent / confirmation=client_script，没有数据库消息ID，不表示平台送达或已读。错误/超时/中断为 unknown，不自动重发。发送本身只记录在运行日志 `home/logs/aicat.log`，不写入 Room 的 `context/messages.log`。
+发送脚本串行，12秒超时。正常结束返回 sent / confirmation=client_script，没有数据库消息ID，不表示平台送达或已读。错误/超时/中断（含上述两个寻址错误）为 unknown，不自动重发；这些错误码出现在发送回执中，不是渠道读取状态，因此不在 statusMessages 中声明。发送本身只记录在运行日志 `home/logs/aicat.log`，不写入 Room 的 `context/messages.log`。
 
 Agent 回复随后从数据库回流，与人工在客户端发送的消息一样是 `self: true`（自己发送的消息），本包和 aicat 都不区分两者。因此回流只会经“自己发送的消息”规则触发；开启该规则时，正则不能匹配 Agent 的回复，否则回复会再次触发 Agent。
 
@@ -43,7 +43,7 @@ npm run e2e -- --aicat ../aicat --only wecom-local-ui
 
 需要用户明确指定账号、会话并授权后才使用 *-live 入口：wecom-local-live.py 验证真实只读库；wecom-local-initialize-live.cjs 验证真实Profile与一次查询；wecom-local-send-live.py 会真实发送；wecom-local-agent-live.py 仅观察任务及回流。真实窗口与真实送达不能由后台替身结果代替。
 
-客户端读取状态码的中英文恢复提示在 package.json 的 aicat.statusMessages 中声明，由 aicat 通用宿主按界面语言显示；扩展不向主仓库加入平台错误表。UI 场景使用合成数据库触发真实读取错误并验证恢复，在「消息」页 Room 设置中保存搜索名、自己发送规则和 prompt，并通过真实 MCP 与脚本替身验证长文本分段发送。
+客户端读取状态码的中英文恢复提示在 package.json 的 aicat.statusMessages 中声明，由 aicat 通用宿主按界面语言显示；扩展不向主仓库加入平台错误表。UI 场景使用合成数据库触发真实读取错误并验证恢复，在「消息」页 Room 设置中保存自己发送规则和 prompt，并通过真实 MCP 与脚本替身验证长文本分段发送及插件解析出的会话名称。send 场景覆盖名称解析不到时不执行脚本；聊天区标题核对依赖真实客户端窗口，只能由授权的 live 发送验证。
 
 ## 会话展示信息
 

@@ -75,7 +75,7 @@ async function main() {
     const calls = () => fs.existsSync(path.join(root,"initialization-calls")) ? fs.readFileSync(path.join(root,"initialization-calls"),"utf8").trim().split("\n").length : 0;
     const sendScript = path.join(root, "send-fixture");
     const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
-    fs.writeFileSync(sendScript, "#!/bin/sh\n/bin/cat >/dev/null\nprintf 'send\\n' >> " + quote(path.join(root, "script-calls")) + "\n", { mode: 0o700 });
+    fs.writeFileSync(sendScript, "#!/bin/sh\n/bin/cat >> " + quote(path.join(root, "script-calls")) + "\nprintf '\\n' >> " + quote(path.join(root, "script-calls")) + "\n", { mode: 0o700 });
     const previewFile = path.join(root, "preview-url");
     const log = fs.openSync(path.join(root, "app.log"), "w");
     proc = spawn(binary, ["--home", home], {
@@ -150,10 +150,10 @@ async function main() {
     assert.equal((await rpc("ReadRoomByID",[rooms[0].id])).presentation.avatar.startsWith("https://avatars.fixture.test/"),true);
     await page.screenshot({path:path.join(root,"named-conversations.png"),fullPage:true});
     report.checks.push("Actual package reads encrypted user/session databases and publishes contact/group names and avatar URLs; Room list and header use presentation metadata and member names reach the Room summary");
-    await page.locator("#room-send-target").fill("Synthetic group");await page.locator(".room-trigger > summary").click();await page.locator("#room-trigger-self").check();await page.locator("#room-self-pattern").fill("^#ai ");await page.locator("#room-advanced > summary").click();await page.locator("#room-prompt").fill("Room test prompt");await page.locator("#room-settings-save").click();
-    await wait(async()=>{const s=(await rpc("ReadRoomByID",[rooms[0].id])).settings;return s.sendTarget==="Synthetic group"&&s.prompt==="Room test prompt"&&s.trigger.self.enabled&&s.trigger.self.pattern==="^#ai "&&s.trigger.chat.enabled&&!s.automatic;});
+    await page.locator(".room-trigger > summary").click();await page.locator("#room-trigger-self").check();await page.locator("#room-self-pattern").fill("^#ai ");await page.locator("#room-advanced > summary").click();await page.locator("#room-prompt").fill("Room test prompt");await page.locator("#room-settings-save").click();
+    await wait(async()=>{const s=(await rpc("ReadRoomByID",[rooms[0].id])).settings;return !("sendTarget" in s)&&s.prompt==="Room test prompt"&&s.trigger.self.enabled&&s.trigger.self.pattern==="^#ai "&&s.trigger.chat.enabled&&!s.automatic;});
     await page.screenshot({path:path.join(root,"client-room.png"),fullPage:true});
-    report.checks.push("real encrypted SQLite/WAL reader imports into unified Rooms with safe defaults; client search name, self trigger pattern and prompt are Room settings");
+    report.checks.push("real encrypted SQLite/WAL reader imports into unified Rooms with safe defaults; self trigger pattern and prompt are Room settings; the Room has no outbound name setting");
     const room = await rpc("ReadRoomByID", [rooms[0].id]);
     assert(!("messages" in room) && !("tasks" in room));
     const scriptCalls = () => fs.existsSync(path.join(root, "script-calls")) ? fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").length : 0;
@@ -170,10 +170,11 @@ async function main() {
     assert.equal(receipt.status, "sent");
     assert(receipt.parts.length > 1);
     assert.equal(scriptCalls(), receipt.parts.length);
+    assert(fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").every(line => JSON.parse(line).searchName === room.presentation.name && room.presentation.name));
     assert.equal(fs.readFileSync(path.join(home, "rooms", room.id, "context/messages.log"), "utf8"), logBefore);
     await wait(() => fs.readFileSync(path.join(home, "logs/aicat.log"), "utf8").split("\n").some(line => line.includes('msg="room message sent"') && line.includes("room=" + room.id)));
     await page.screenshot({ path: path.join(root, "mcp-room-status.png"), fullPage: true });
-    report.checks.push("real authenticated MCP messages_send splits long Unicode text into parts through the package script fixture; the send is recorded in the runtime log and not in the Room message log");
+    report.checks.push("real authenticated MCP messages_send splits long Unicode text into parts through the package script fixture, addressed by the conversation name the package resolved from the client database; the send is recorded in the runtime log and not in the Room message log");
     await page.locator("#nav-extensions").click();
     await page.locator("#extension-wecom-local").click();
     const databaseFile = path.join(fixture, "database/message.db");

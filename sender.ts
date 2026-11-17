@@ -4,7 +4,10 @@ import path from "node:path";
 export class Sender {
   private closed = false;
   private process?: ReturnType<typeof Bun.spawn>;
-  constructor(private script = "") {}
+  constructor(
+    private resolve: (roomid: string) => string,
+    private script = "",
+  ) {}
   close() {
     this.closed = true;
     this.process?.kill();
@@ -15,13 +18,13 @@ export class Sender {
     if (
       event?.type !== "org.aicat.message.send.requested.v1" ||
       typeof data?.roomid !== "string" ||
-      typeof data?.search_name !== "string" ||
-      !data.search_name.trim() ||
       typeof data?.text?.content !== "string" ||
       !data.text.content.trim() ||
       Buffer.byteLength(data.text.content) > 4000
     )
       throw Error("INVALID_SEND_REQUEST");
+    const target = this.resolve(data.roomid);
+    if (!target || /[\r\n\0]/.test(target)) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
     const command = this.script
       ? [this.script]
       : [
@@ -33,7 +36,7 @@ export class Sender {
     const child = Bun.spawn(command, {
       stdin: new Response(
         JSON.stringify({
-          searchName: data.search_name,
+          searchName: target,
           text: data.text.content,
         }),
       ),
@@ -52,7 +55,7 @@ export class Sender {
         const detail = (await diagnostics)
           .split(data.text.content)
           .join("<text>")
-          .split(data.search_name)
+          .split(target)
           .join("<target>")
           .trim()
           .slice(0, 1000);

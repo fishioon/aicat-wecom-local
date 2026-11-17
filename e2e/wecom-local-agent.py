@@ -55,7 +55,7 @@ def main():
    try:
     rows=submissions()
     for row in rows[handled:]:
-     assert row['searchName']=='Auto test'
+     assert row['searchName']=='小虾新备注'
      if 'delayed-echo' in row['text'] and not release_echo.wait(25):raise AssertionError('delayed echo was not released')
      insert(row['text'],own=True);handled+=1
    except Exception as e:errors.append(repr(e));return
@@ -91,7 +91,7 @@ def main():
   check('first activation starts at the latest database row without importing history or starting Agent',not contexts() and not tasks() and not trace())
   insert('message before automation');wait(lambda:fixture.room_of(port,chat),'Room created')
   time.sleep(.3);check('new messages reach the Room but do not start Agent before the Room enables automation',len(contexts())==1 and not tasks() and not trace())
-  room_id=fixture.configure_room(port,chat,automatic=True,sendTarget='Auto test')
+  room_id=fixture.configure_room(port,chat,automatic=True)
   check('the host default Room trigger applies when the package declares no Room template',fixture.room_of(port,chat)['settings']['trigger']==fixture.trigger(chat=True))
   own=insert('#ai own text while self is off',own=True);insert('old incoming',age=700);insert('other Room',room='unconfigured');insert('media',typ=29)
   wait(lambda:int(cursor()['position'])==sequence,'ignored messages');time.sleep(.5)
@@ -102,7 +102,7 @@ def main():
   wait(lambda:len(echoed('自动回复 auto-one'))==1,'own reply read');settled()
   first_message=next(m for m in contexts() if m.get('local_id')==first)
   call=next(x for x in trace() if x.get('kind')=='mcp_result' and x['name']=='messages_send')
-  check('whole chain: plugin message reaches Room, chat trigger starts Agent, Agent calls aicat MCP messages_send and the plugin script sends',task(first)['triggerReason']=='chat' and submissions()==[{'searchName':'Auto test','text':'自动回复 auto-one'}] and call['ok'] and call['result']['status']=='sent' and call['result']['result']['confirmation']=='client_script')
+  check('whole chain: plugin message reaches Room, chat trigger starts Agent, Agent calls aicat MCP messages_send and the plugin script sends to the contact name it resolved from the client database',task(first)['triggerReason']=='chat' and submissions()==[{'searchName':'小虾新备注','text':'自动回复 auto-one'}] and call['ok'] and call['result']['status']=='sent' and call['result']['result']['confirmation']=='client_script')
   sent=fixture.runtime_events(home/'logs/aicat.log','room message sent')
   check('Agent send is recorded in the runtime log with the Room and a reply_to that names the trigger message',any(e['room']==room_id and e['replyTo']==first_message['msgid'] and e['status']=='sent' for e in sent))
   check('the Agent reply returns to the Room only as a self DB echo and does not trigger again',len(tasks())==1 and len(submissions())==1 and all(m.get('local_id') for m in contexts()))
@@ -129,7 +129,7 @@ def main():
   peer_cmd=insert('#ai from peer is only chat');wait(lambda:completed(peer_cmd),'peer chat');settled()
   check('messages from others never trigger through the self rule',task(peer_cmd)['triggerReason']=='chat')
   id,before,sent_before=own_trigger('#ai own command')
-  check('own message matching the self pattern triggers Agent with reason self',task(id)['triggerReason']=='self' and submissions()[-1]=={'searchName':'Auto test','text':'自动回复 #ai own command'})
+  check('own message matching the self pattern triggers Agent with reason self',task(id)['triggerReason']=='self' and submissions()[-1]=={'searchName':'小虾新备注','text':'自动回复 #ai own command'})
   check('the echoed Agent reply does not match the self pattern and does not retrigger',len(tasks())==before+1 and len(submissions())==sent_before+1)
   fixture.configure_room(port,chat,trigger=fixture.trigger(chat=True))
   before=len(tasks());off=insert('#ai own command after disabling',own=True);wait(lambda:int(cursor()['position'])==sequence,'self off');time.sleep(.6)

@@ -227,6 +227,10 @@ export class Source {
     return this.presentation.read(this.db!);
   }
 
+  conversationName(roomid: string) {
+    return this.presentations().find((item) => item.roomid === roomid)?.name.trim() ?? "";
+  }
+
   latestCursor(): Position {
     this.refresh();
     const row = this.db!.query(

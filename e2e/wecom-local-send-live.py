@@ -1,6 +1,5 @@
 import argparse
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,6 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--home',required=True)
     parser.add_argument('--room',required=True)
-    parser.add_argument('--search-name',required=True)
     parser.add_argument('--room-key')
     parser.add_argument('--output',required=True)
     args=parser.parse_args()
@@ -23,21 +21,20 @@ def main():
     identities=[json.loads(p.read_text()) for p in (home/'rooms').glob('*/room.json') if json.loads(p.read_text())['channel']=='wecom-local' and json.loads(p.read_text())['conversation']==args.room]
     if args.room_key:identities=[r for r in identities if r['id']==args.room_key]
     assert len(identities)==1,'select exactly one bound Room with --room-key'
-    credential=identities[0]
-    source=credential['source']
+    room_id=identities[0]['id']
     token=(home/'mcp-token').read_text().strip()
 
-    room=home/'rooms'/hashlib.sha256(('wecom-local\0'+source+'\0'+args.room).encode()).hexdigest()
+    room=home/'rooms'/room_id
     assert (room/'context/messages.log').is_file(),'the target must already exist in the client Room store'
     marker='aicat MCP 客户端回复验证 '+datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
-    event={'specversion':'1.0','id':'live-reply-'+uuid.uuid4().hex,'source':'aicat-agent://mcp','type':'org.aicat.message.send.requested.v1','datacontenttype':'application/json','data':{'action':'send','roomid':args.room,'search_name':args.search_name,'msgtype':'text','text':{'content':marker}}}
-    (root/'request.json').write_text(json.dumps({'channel':'wecom-local','event':event},ensure_ascii=False,indent=2)+'\n')
-    report={'passed':False,'coverage':'Production installed app, authenticated HTTP MCP and bundled AppleScript completion; later DB/WAL echo independently observed in Room. Script success does not establish recipient delivery or read status.','requestId':event['id'],'checks':[]}
+    arguments={'target_room_id':room_id,'text':marker}
+    (root/'request.json').write_text(json.dumps(arguments,ensure_ascii=False,indent=2)+'\n')
+    report={'passed':False,'coverage':'Production installed app, authenticated HTTP MCP, plugin-side conversation name resolution and bundled AppleScript with conversation title check; later DB/WAL echo independently observed in Room. Script success does not establish recipient delivery or read status.','roomId':room_id,'checks':[]}
     def check(name,condition):
         assert condition,name
         report['checks'].append(name)
     def call():
-        raw=json.dumps({'jsonrpc':'2.0','id':uuid.uuid4().hex,'method':'tools/call','params':{'name':'messages_send','arguments':{'channel':'wecom-local','event':event}}}).encode()
+        raw=json.dumps({'jsonrpc':'2.0','id':uuid.uuid4().hex,'method':'tools/call','params':{'name':'messages_send','arguments':arguments}}).encode()
         request=urllib.request.Request('http://127.0.0.1:9981/mcp',raw,{'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':'2025-06-18','Authorization':'Bearer '+token})
         with urllib.request.urlopen(request,timeout=125) as response:result=json.load(response)
         if 'error' in result:raise AssertionError('MCP protocol error')
@@ -49,7 +46,7 @@ def main():
         receipt=call()
         report['mcpDurationMs']=round((time.monotonic()-started)*1000,2)
         (root/'receipt.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2)+'\n')
-        report['receiptStatus']=receipt['status']
+        report['receiptStatus']=receipt['status'];report['requestId']=receipt.get('id')
         check('real MCP returns sent at client script completion without a database message ID',receipt['status']=='sent' and receipt.get('result',{}).get('confirmation')=='client_script' and not receipt['result'].get('messageId'))
         echo_started=time.monotonic()
         deadline=echo_started+120
@@ -60,8 +57,7 @@ def main():
             if found:break
             time.sleep(.25)
         matches=[m for m in messages if m.get('text',{}).get('content')==marker]
-        intents=[m for m in matches if m.get('msgid')==event['id'] and m.get('self') and not m.get('local_id')]
-        check('one durable send intent and one actual database echo preserve the exact text and source identity',len(found)==1 and len(intents)==1 and len(matches)==2 and found[0]['text']['content']==marker and found[0].get('self') is True)
+        check('the send is not written to the Room log; exactly one self database echo preserves the exact text',len(found)==1 and len(matches)==1 and found[0]['text']['content']==marker and found[0].get('self') is True)
         report['echoWaitAfterReceiptMs']=round((time.monotonic()-echo_started)*1000,2)
         local_id=found[0]['local_id']
         check('no duplicate Room journal is created',not (room/'messages.jsonl').exists())

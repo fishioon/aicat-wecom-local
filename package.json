@@ -26,7 +26,6 @@
       "dataDir"
     ],
     "selfField": "accountId",
-    "sendTargetLabel": "客户端唯一会话搜索名",
     "capabilities": {
       "send": true,
       "native": [

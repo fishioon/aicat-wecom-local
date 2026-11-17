@@ -1,5 +1,6 @@
 import argparse,hashlib,importlib.util,json,os,shlex,signal,socket,sqlite3,subprocess,threading,time
 from pathlib import Path
+import presentation_fixture
 
 spec=importlib.util.spec_from_file_location('send_fixture',Path(__file__).with_name('wecom-local-send.py'));base=importlib.util.module_from_spec(spec);spec.loader.exec_module(base)
 def vint(value):
@@ -17,7 +18,7 @@ def main():
  root=Path(a.output or 'build/wecom-local-triggers-'+time.strftime('%Y%m%d-%H%M%S')).resolve();root.mkdir(parents=True,exist_ok=False)
  home=root/'home';target=root/'database';home.mkdir();target.mkdir();binary=Path(a.binary).resolve();runtime=binary.parent/'channel-host'
  account='9007199254740995';peer='9007199254740997';direct='S:'+account+'_'+peer
- routes={'R:100':'Group','R:300':'Regex only','R:500':'Disabled','unknown-room':'Unknown',direct:'Direct','S:'+account+'_9007199254740998':'Disabled direct','R:999':'Not automatic'}
+ routes={'R:100':'Group','R:300':'Regex only','R:500':'Disabled','unknown-room':'Unknown',direct:'小虾','S:'+account+'_9007199254740998':'Disabled direct','R:999':'Not automatic'}
  with socket.socket() as listener:listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
  T=base.fixture.trigger
  rules={'R:100':T(chat=True,regex='(?i)wake|助手',self_pattern=r'^/ai\b'),'R:300':T(regex='(?i)wake|助手'),'R:500':T(),'unknown-room':T(chat=True),direct:T(chat=True),'S:'+account+'_9007199254740998':T()}
@@ -34,6 +35,7 @@ def main():
    db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(seq,seq,seq,int(sender or (account if own else peer)),room,typ,int(time.time())-age,83886080,raw if raw is not None else content(text,mentions)))
    db.commit();base.fixture.publish(plain,target);return id
  for room in routes:insert('initial history',room=room)
+ presentation_fixture.write(root,target,{room:('Direct session' if room==direct else name) for room,name in routes.items()})
  initial=seq;identity=hashlib.sha256((account+'\0'+str(target)).encode()).hexdigest();state=home/'state/wecom-local';state.mkdir(parents=True)
  (state/('cursor-'+identity+'.json')).write_text(json.dumps({'version':1,'identity':identity,'position':'0','anchor':''}))
  process=None;run=0;stop_writer=threading.Event();errors=[]
@@ -83,8 +85,7 @@ def main():
  try:
   start();check('legacy cursor migration preserves original historical fields and imports history without tasks',not tasks() and all(m['room_type']=='unknown' and 'mention_status' not in m for m in contexts()) and json.loads(next(state.glob('*/message-format-'+identity+'.json')).read_text())['metadataAfter']==str(initial))
   for room,name in routes.items():
-   if room=='R:999':base.fixture.configure_room(port,room,sendTarget=name)
-   else:base.fixture.configure_room(port,room,automatic=True,sendTarget=name,trigger=rules[room])
+   if room!='R:999':base.fixture.configure_room(port,room,automatic=True,trigger=rules[room])
   ignored('ordinary group text');ignored('@AI CAD literal text');ignored('mention another account',mentions=[(peer,'AI CAD')]);ignored('everyone is not a personal mention',mentions=[('0','所有人')])
   ignored('mention in unknown type',room='unknown-room',mentions=[(account,'AI CAD')]);ignored('wake not automatic',room='R:999',mentions=[(account,'AI CAD')]);ignored('chat disabled direct',room='S:'+account+'_9007199254740998')
   check('unmatched group text, literal names, other accounts, @all, unknown types, non-automatic Rooms and chat-disabled direct messages enter Room without Agent work',not tasks() and not submissions())

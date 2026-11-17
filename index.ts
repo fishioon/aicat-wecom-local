@@ -70,7 +70,7 @@ export function createChannel(api: API) {
         const target=path.join(root,name);
         if(!fs.existsSync(target)) {fs.copyFileSync(path.join(path.dirname(root),name),target);fs.chmodSync(target,0o600);}
       }
-      source=new Source(local);source.refresh();sender=new Sender(api.native.sendScript);
+      source=new Source(local);source.refresh();sender=new Sender((roomid)=>source?.conversationName(roomid) ?? "",api.native.sendScript);
       const latest=source.latestCursor();
       cursorFile=path.join(root,"cursor-"+identity+".json");
       const existing=fs.existsSync(cursorFile);

@@ -2,7 +2,7 @@
 
 `@aicat/wecom-local` 是独立维护的 aicat NPM 消息扩展。本仓库保存扩展实现、包声明与专属 E2E；通用宿主、Room、Agent 调度和 MCP 位于 [aicat](https://github.com/fishioon/aicat)。
 
-读取 macOS 企业微信客户端的本地会话，确认 Room 落盘后推进游标；按 Room 配置的客户端唯一会话搜索名，通过客户端脚本发送 Agent 经 MCP 提交的文本。脚本完成仅代表本地执行确认。
+读取 macOS 企业微信客户端的本地会话，确认 Room 落盘后推进游标；通过客户端脚本发送 Agent 经 MCP 提交的文本：插件按会话从本地数据库取联系人备注/名称或群名搜索，打开后核对会话标题一致才粘贴发送，Room 设置里没有外发名称。脚本完成仅代表本地执行确认。
 
 当前账号发出的消息以 `self: true`（自己发送的消息）提交给 aicat，只经 Room 的“自己发送的消息”规则触发 Agent。Agent 回复从数据库回流后同样是 `self: true`；开启该规则时，正则不能匹配 Agent 的回复。平台 Profile、密钥准备、只读数据库、WAL、游标与发送脚本均由本包维护。
 
