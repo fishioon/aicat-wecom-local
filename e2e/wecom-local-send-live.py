@@ -56,12 +56,12 @@ def main():
         while time.monotonic()<deadline:
             context=room/'context/messages.log'
             messages=[json.loads(line) for line in context.read_text().splitlines()] if context.exists() else []
-            found=[m for m in messages if m.get('outgoing') and m.get('local_id') and m.get('text',{}).get('content')==marker]
+            found=[m for m in messages if m.get('self') and m.get('local_id') and m.get('text',{}).get('content')==marker]
             if found:break
             time.sleep(.25)
         matches=[m for m in messages if m.get('text',{}).get('content')==marker]
-        intents=[m for m in matches if m.get('msgid')==event['id'] and m.get('outgoing') and not m.get('local_id')]
-        check('one durable send intent and one actual database echo preserve the exact text and source identity',len(found)==1 and len(intents)==1 and len(matches)==2 and found[0]['text']['content']==marker and found[0].get('outgoing') is True)
+        intents=[m for m in matches if m.get('msgid')==event['id'] and m.get('self') and not m.get('local_id')]
+        check('one durable send intent and one actual database echo preserve the exact text and source identity',len(found)==1 and len(intents)==1 and len(matches)==2 and found[0]['text']['content']==marker and found[0].get('self') is True)
         report['echoWaitAfterReceiptMs']=round((time.monotonic()-echo_started)*1000,2)
         local_id=found[0]['local_id']
         check('no duplicate Room journal is created',not (room/'messages.jsonl').exists())

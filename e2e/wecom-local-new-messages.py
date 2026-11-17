@@ -38,9 +38,8 @@ def main():
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
-    (home / 'aicat.yaml').write_text('gateway:\n  addr: 127.0.0.1:' + str(port) + '\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n  wecom-local:\n    enabled: true\n    local:\n      accountId: ' + account + '\n      dataDir: ' + json.dumps(str(target)) + '\n')
-    (home / 'credentials').mkdir()
-    (home / 'credentials/wecom-local.json').write_text(json.dumps({'accountId': account, 'dataDir': str(target), 'key': fixture.BASE64_KEY}))
+    fixture.write_config(home, port, target, account=account)
+    fixture.write_credentials(home)
 
     def insert(number, room, text, kind=2):
         db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (number, number, number, 123, room, kind, 1, 0, fixture.proto(text)))

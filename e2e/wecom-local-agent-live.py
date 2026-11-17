@@ -31,8 +31,8 @@ try:
    latest[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'local_id':fields['localID']}}
   tasks=list(latest.values())
   contexts=[json.loads(x) for x in (room/'context/messages.log').read_text().splitlines()]
-  replies=[m for m in contexts if int(m.get('local_id','0'))>since and m.get('outgoing')]
-  self_ids={m['local_id'] for m in contexts if m.get('outgoing')}
+  replies=[m for m in contexts if int(m.get('local_id','0'))>since and m.get('self')]
+  self_ids={m['local_id'] for m in contexts if m.get('self')}
   bad_self=any(t['trigger']['local_id'] in self_ids for t in tasks)
   sample={'at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'tasks':[{'id':t['id'],'messageId':t['trigger'].get('local_id'),'status':t['status'],'error':t.get('error','')[:700]} for t in tasks],'outgoingRows':len(replies),'selfTrigger':bad_self}
   report['samples'].append(sample)

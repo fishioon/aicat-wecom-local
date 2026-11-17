@@ -17,13 +17,11 @@ def main():
  root=Path(a.output or 'build/wecom-local-triggers-'+time.strftime('%Y%m%d-%H%M%S')).resolve();root.mkdir(parents=True,exist_ok=False)
  home=root/'home';target=root/'database';home.mkdir();target.mkdir();binary=Path(a.binary).resolve();runtime=binary.parent/'channel-host'
  account='9007199254740995';peer='9007199254740997';direct='S:'+account+'_'+peer
- routes={'R:100':'Group','R:200':'All mentions','R:300':'All text','R:400':'Keyword only','R:500':'Disabled','unknown-room':'Unknown',direct:'Direct','S:'+account+'_9007199254740998':'Disabled direct'}
- rules={room:{'direct':False,'mention':False,'mentionAll':False,'all':False,'keywords':[]} for room in routes}
- rules['R:100'].update(mention=True,keywords=['wake','助手'])
- rules['R:200']['mentionAll']=True;rules['R:300']['all']=True;rules['R:400']['keywords']=['wake'];rules['unknown-room']['keywords']=['wake'];rules[direct]['direct']=True
+ routes={'R:100':'Group','R:300':'Regex only','R:500':'Disabled','unknown-room':'Unknown',direct:'Direct','S:'+account+'_9007199254740998':'Disabled direct','R:999':'Not automatic'}
  with socket.socket() as listener:listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
- config={'gateway':{'addr':'127.0.0.1:'+str(port)},'systemProxy':{'enabled':False},'extensions':{'traffic':{'enabled':False},'wecom-local':{'enabled':True,'local':{'accountId':account,'dataDir':str(target),'replyRooms':routes,'triggers':rules},'agent':{'enabled':True,'binary':str(root/'codex')}}}}
- (home/'aicat.yaml').write_text(json.dumps(config));(home/'credentials').mkdir();(home/'credentials/wecom-local.json').write_text(json.dumps({'accountId':account,'dataDir':str(target),'key':base.fixture.BASE64_KEY}))
+ T=base.fixture.trigger
+ rules={'R:100':T(chat=True,regex='(?i)wake|助手',self_pattern=r'^/ai\b'),'R:300':T(regex='(?i)wake|助手'),'R:500':T(),'unknown-room':T(chat=True),direct:T(chat=True),'S:'+account+'_9007199254740998':T()}
+ base.fixture.write_config(home,port,target,codex=root/'codex',account=account);base.fixture.write_credentials(home)
  (root/'codex-local-agent.cjs').write_bytes(Path(__file__).with_name('fixtures').joinpath('codex-local-agent.cjs').read_bytes())
  (root/'codex').write_text('#!/bin/sh\nexec '+shlex.quote(str(runtime/'bun'))+' '+shlex.quote(str(root/'codex-local-agent.cjs'))+' "$@"\n');(root/'codex').chmod(0o700)
  script=root/'send-script';script.write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\nwith Path('+repr(str(root/'submissions.jsonl'))+').open("a") as f:f.write(json.dumps(json.load(sys.stdin))+"\\n")\n');script.chmod(0o700)
@@ -43,15 +41,7 @@ def main():
   if not file.exists():return []
   raw=file.read_text();return [json.loads(x) for x in raw[:raw.rfind('\n')+1].splitlines()]
  def submissions():return lines(root/'submissions.jsonl')
- def tasks():
-  result={}
-  log=root/('serve-'+str(run)+'.log')
-  if not log.exists():return []
-  for line in log.read_text().splitlines():
-   if 'msg="message task ' not in line:continue
-   fields=dict(part.split('=',1) for part in shlex.split(line) if '=' in part)
-   id=fields['task'];result[id]={'id':id,'status':fields['status'],'trigger':{'msgid':fields['message'],'local_id':fields['localID'],'roomid':fields['room']},'triggerReason':fields['reason']}
-  return list(result.values())
+ def tasks():return base.fixture.runtime_tasks(root/('serve-'+str(run)+'.log'))
  def contexts():return [x for f in home.glob('rooms/*/context/messages.log') for x in lines(f)]
  def cursor():
   f=next(state.glob('*/cursor-'+identity+'.json'),None);return int(json.loads(f.read_text())['position']) if f else -1
@@ -78,7 +68,7 @@ def main():
  def stop():
   nonlocal process
   if process:os.killpg(process.pid,signal.SIGTERM);assert process.wait(timeout=20)==0;process=None
- report={'passed':False,'checks':[],'binarySHA256':hashlib.sha256(binary.read_bytes()).hexdigest(),'coverage':'Real encrypted DB/WAL, TS message metadata parser, per-conversation triggers, Room and runtime tasks, Codex protocol fixture, authenticated HTTP MCP and script boundary fixture. No native UI or real sends.','command':['python3',__file__,'--binary',str(binary),'--output',str(root)]}
+ report={'passed':False,'checks':[],'binarySHA256':hashlib.sha256(binary.read_bytes()).hexdigest(),'coverage':'Real encrypted DB/WAL, TS message metadata parser, per-Room chat/regex/self triggers, Room and runtime tasks, Codex protocol fixture, authenticated HTTP MCP and script boundary fixture. No native UI or real sends.','command':['python3',__file__,'--binary',str(binary),'--output',str(root)]}
  def check(name,ok=True):assert ok,name;report['checks'].append(name);print('PASS',name,flush=True)
  def ignored(name,**kwargs):
   before=len(tasks());id=insert(name,**kwargs);wait(lambda:cursor()>=int(id),'ignored input');time.sleep(.15);assert len(tasks())==before,name
@@ -87,31 +77,38 @@ def main():
  def triggers(name,reason,**kwargs):
   before=len(tasks());id=insert(name,**kwargs);wait(lambda:completed(id),'trigger '+name)
   incoming=next(m for m in contexts() if m.get('local_id')==id)
-  wait(lambda:any(m.get('outgoing') and m['roomid']==incoming['roomid'] and m['text']['content']=='自动回复 '+incoming['text']['content'] for m in contexts()),'reply echo');wait(lambda:cursor()==seq,'source caught up')
+  wait(lambda:any(m.get('self') and m['roomid']==incoming['roomid'] and m['text']['content']=='自动回复 '+incoming['text']['content'] for m in contexts()),'reply echo');wait(lambda:cursor()==seq,'source caught up');time.sleep(.4)
   matched=[t for t in tasks() if t['trigger'].get('local_id')==id];assert len(matched)==1 and len(tasks())==before+1 and matched[0]['triggerReason']==reason,(name,matched)
   return next(m for m in contexts() if m.get('local_id')==id)
  try:
   start();check('legacy cursor migration preserves original historical fields and imports history without tasks',not tasks() and all(m['room_type']=='unknown' and 'mention_status' not in m for m in contexts()) and json.loads(next(state.glob('*/message-format-'+identity+'.json')).read_text())['metadataAfter']==str(initial))
-  ignored('ordinary group text');ignored('@AI CAD literal text');ignored('mention another account',mentions=[(peer,'AI CAD')]);ignored('everyone stays off',mentions=[('0','所有人')]);ignored('wake in unknown type',room='unknown-room');ignored('unconfigured',room='R:999');ignored('direct disabled',room='S:'+account+'_9007199254740998')
-  check('unmatched group text, literal names, other accounts, @all-off, unknown types and unconfigured or disabled direct messages enter Room without Agent work',not tasks() and not submissions())
-  m=triggers('private request','direct',room=direct);check('configured private chat starts exactly one Agent task',m['room_type']=='direct')
-  m=triggers('mention current account','mention',mentions=[(account,'AI CAD')]);check('native mention segment uses numeric account ID and preserves the visible text',m['mention_ids']==[account] and m['mention_status']=='parsed' and m['text']['content']=='@AI CADmention current account')
-  triggers('wAkE case insensitive','keyword');check('keyword matching ignores case')
-  triggers('wake 助手 two matches','keyword');check('multiple matching keywords create one task')
-  triggers('wake plus mention','mention',mentions=[(account,'AI CAD')]);check('mention and keyword OR semantics still create one task')
-  m=triggers('all enabled here','mention_all',room='R:200',mentions=[('0','所有人')]);check('@all has an independent per-conversation switch and does not masquerade as a personal mention',m['mention_all'] and not m.get('mention_ids'))
-  triggers('test all text','all',room='R:300');check('explicit test mode processes all new text')
-  ignored('mention disabled',room='R:400',mentions=[(account,'AI CAD')]);triggers('WAKE keyword-only','keyword',room='R:400');check('conversation rules are independent and keyword-only mode is supported')
-  ignored('wake disabled everything',room='R:500',mentions=[(account,'AI CAD')]);check('a rule with every switch off creates no tasks')
+  for room,name in routes.items():
+   if room=='R:999':base.fixture.configure_room(port,room,sendTarget=name)
+   else:base.fixture.configure_room(port,room,automatic=True,sendTarget=name,trigger=rules[room])
+  ignored('ordinary group text');ignored('@AI CAD literal text');ignored('mention another account',mentions=[(peer,'AI CAD')]);ignored('everyone is not a personal mention',mentions=[('0','所有人')])
+  ignored('mention in unknown type',room='unknown-room',mentions=[(account,'AI CAD')]);ignored('wake not automatic',room='R:999',mentions=[(account,'AI CAD')]);ignored('chat disabled direct',room='S:'+account+'_9007199254740998')
+  check('unmatched group text, literal names, other accounts, @all, unknown types, non-automatic Rooms and chat-disabled direct messages enter Room without Agent work',not tasks() and not submissions())
+  m=triggers('private request','chat',room=direct);check('chat rule triggers on direct messages from others',m['room_type']=='direct')
+  m=triggers('mention current account','chat',mentions=[(account,'AI CAD')]);check('chat rule triggers on group messages whose native mention segment names the account ID',m['mention_ids']==[account] and m['mention_status']=='parsed' and m['text']['content']=='@AI CADmention current account')
+  m=triggers('all mention with wake','regex',room='R:300',mentions=[('0','所有人')]);check('@all does not count as a chat mention; regex can still match its text',m['mention_all'] and not m.get('mention_ids'))
+  triggers('wAkE case insensitive','regex');check('regex rule matches messages from others with the configured pattern')
+  triggers('wake 助手 two matches','regex',room='R:300');check('multiple matches of one pattern create one task')
+  triggers('wake plus mention','chat',mentions=[(account,'AI CAD')]);check('chat and regex are OR-ed and create one task')
+  ignored('mention with chat disabled',room='R:300',mentions=[(account,'AI CAD')]);check('Rooms are independent: chat disabled ignores mentions when regex does not match')
+  ignored('wake disabled everything',room='R:500',mentions=[(account,'AI CAD')]);check('a Room with every rule off creates no tasks')
   ignored('unrecognized payload',raw=base.fixture.proto('literal @'+account+' is not metadata'));check('unsupported protobuf does not turn literal account digits into a mention')
-  triggers('fallback keyword','keyword',raw=base.fixture.proto('WAKE legacy text encoding'));check('keyword matching remains available when mention metadata cannot be parsed')
-  ignored('wake own echo',own=True,mentions=[(account,'AI CAD')]);ignored('wake stale',age=700);ignored('wake future',age=-120);ignored('wake image',typ=29);ignored('wake missing sender',sender='0')
-  check('self, stale, future, non-text and missing-sender filters still precede trigger matching')
-  check('each accepted delivery follows MCP once and outgoing echoes never trigger Agent',len(tasks())==len(submissions()) and not errors)
+  triggers('fallback keyword','regex',raw=base.fixture.proto('WAKE legacy text encoding'));check('regex matching remains available when mention metadata cannot be parsed')
+  ignored('/ai from peer',sender=peer);check('self rule never matches messages from others')
+  ignored('wake own text',own=True,mentions=[(account,'AI CAD')]);check('chat and regex rules never match own self messages')
+  m=triggers('/ai own command','self',own=True);check('self rule triggers on own self messages matching its pattern, and the echoed Agent reply does not retrigger',m.get('self') and m['from']==account)
+  ignored('/ai own in Room without self',room='R:300',own=True);check('own messages do not trigger in Rooms without the self rule')
+  ignored('wake stale',age=700);ignored('wake future',age=-120);ignored('wake image',typ=29);ignored('wake missing sender',sender='0')
+  check('stale, future, non-text and missing-sender filters still precede trigger matching')
+  check('each task sends once through MCP and self echoes never trigger Agent',len(tasks())==len(submissions()) and not errors)
   before=len(contexts());calls=len(submissions());stop();file=next(state.glob('*/cursor-'+identity+'.json'));saved=json.loads(file.read_text());saved.update(position='0',anchor='');file.write_text(json.dumps(saved));start()
   wait(lambda:cursor()==seq,'replayed source caught up');time.sleep(.5)
   check('explicit source replay acknowledges recent history without duplicate tasks or sends',len(contexts())==before and not tasks() and len(submissions())==calls)
-  check('no duplicate message journal, durable tasks or receipts are created',not list(home.glob('rooms/*/messages.jsonl')) and not list(home.glob('rooms/*/tasks/*.json')) and not (home/'messages/receipts').exists())
+  check('no duplicate message journal, durable tasks or outbound ledgers are created',not list(home.glob('rooms/*/messages.jsonl')) and not list(home.glob('rooms/*/tasks/*.json')) and not list(home.glob('rooms/*/outbound')))
   for log in root.glob('serve-*.log'):assert base.fixture.BASE64_KEY not in log.read_text()
   report['tasks']=len(tasks());report['scriptCalls']=len(submissions());report['passed']=True
  finally:

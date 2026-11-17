@@ -10,6 +10,10 @@ import sqlite3
 import struct
 import subprocess
 import time
+import shlex
+import urllib.error
+import urllib.request
+import presentation_fixture
 
 INPUT = bytes.fromhex('00112233445566778899aabbccddeeff')
 BASE64_KEY = base64.b64encode(INPUT).decode()
@@ -108,6 +112,80 @@ def fixture_env(root, target, account='9007199254740995'):
     return {'AICAT_E2E_WECOM_INITIALIZER':str(script),'AICAT_E2E_BACKGROUND':'1'}
 
 
+def write_config(home, port, target, enabled=True, codex=None, account='9007199254740995'):
+    value={'gateway':{'addr':'127.0.0.1:'+str(port)},'systemProxy':{'enabled':False},'extensions':{'traffic':{'enabled':False},'wecom-local':{'enabled':enabled,'settings':{'accountId':account,'dataDir':str(target)}}}}
+    if codex:
+        value['messageExecution']={'codexBinary':str(codex)}
+    (home/'aicat.yaml').write_text(json.dumps(value))
+
+
+def write_credentials(home, key=None):
+    file=home/'credentials/wecom-local.json'
+    file.parent.mkdir(mode=0o700,exist_ok=True)
+    temporary=file.with_suffix('.next')
+    temporary.write_text(json.dumps({'accountId':'local','values':{'key':BASE64_KEY if key is None else key}}))
+    temporary.chmod(0o600)
+    temporary.replace(file)
+
+
+def http_json(port, path, body=None, method=None):
+    request=urllib.request.Request('http://127.0.0.1:'+str(port)+path,None if body is None else json.dumps(body).encode(),{'Content-Type':'application/json'},method=method)
+    with urllib.request.urlopen(request,timeout=30) as response:
+        data=response.read()
+        return json.loads(data) if data else response.status
+
+
+def room_of(port, conversation):
+    return next((r for r in http_json(port,'/api/rooms') if r['conversation']==conversation),None)
+
+
+def configure_room(port, conversation, **patch):
+    room=room_of(port,conversation)
+    settings={**room['settings'],**patch}
+    assert http_json(port,'/api/rooms/'+room['id']+'/settings',settings,'PUT')==204
+    return room['id']
+
+
+def trigger(chat=False, regex=None, self_pattern=None):
+    return {'chat':{'enabled':chat},'regex':{'enabled':regex is not None,'pattern':regex or ''},'self':{'enabled':self_pattern is not None,'pattern':self_pattern or ''}}
+
+
+def runtime_events(log, message):
+    result=[]
+    if not log.exists():
+        return result
+    for line in log.read_text().splitlines():
+        if 'msg="'+message not in line:
+            continue
+        result.append(dict(part.split('=',1) for part in shlex.split(line) if '=' in part))
+    return result
+
+
+def runtime_tasks(log):
+    result={}
+    for fields in runtime_events(log,'message task '):
+        result[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'msgid':fields['message'],'local_id':fields['localID'],'roomid':fields['room']},'triggerReason':fields['reason']}
+    return list(result.values())
+
+
+def mcp_call(home, port, name, arguments, token=None):
+    body=json.dumps({'jsonrpc':'2.0','id':'test','method':'tools/call','params':{'name':name,'arguments':arguments}}).encode()
+    headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
+    if token is not False:
+        headers['Authorization']='Bearer '+(token or (home/'mcp-token').read_text().strip())
+    request=urllib.request.Request('http://127.0.0.1:'+str(port)+'/mcp',body,headers)
+    try:
+        with urllib.request.urlopen(request,timeout=125) as response:
+            value=json.load(response)
+    except urllib.error.HTTPError as error:
+        return {'httpStatus':error.code}
+    assert 'error' not in value,value
+    result=value['result']
+    if result.get('isError'):
+        return {'isError':True,'text':result['content'][0]['text']}
+    return result.get('structuredContent') or json.loads(result['content'][0]['text'])
+
+
 def legacy_cursor(home, target, account='9007199254740995'):
     identity=hashlib.sha256((account+'\0'+str(target)).encode()).hexdigest()
     state=home/'state/wecom-local'
@@ -140,13 +218,10 @@ def main():
     key_file.parent.mkdir(mode=0o700)
 
     def save_keys(value=BASE64_KEY):
-        temporary = key_file.with_suffix('.next')
-        temporary.write_text(json.dumps({'accountId':'local','values':{'key':value}} if (home/'aicat.yaml').exists() and 'settings:' in (home/'aicat.yaml').read_text() else {'accountId': account, 'dataDir': str(target), 'key': value}))
-        temporary.chmod(0o600)
-        temporary.replace(key_file)
+        write_credentials(home, value)
 
     def config(enabled=True, data_dir=target):
-        (home / 'aicat.yaml').write_text('gateway:\n  addr: 127.0.0.1:' + str(port) + '\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n  wecom-local:\n    enabled: ' + str(enabled).lower() + '\n    local:\n      accountId: ' + account + '\n      dataDir: ' + json.dumps(str(data_dir)) + '\n')
+        write_config(home, port, data_dir, enabled, account=account)
 
     def lines(file):
         if not file.exists() or not file.is_file():
@@ -212,6 +287,7 @@ def main():
         insert(3, 'group-fixture', '自己发出的消息', flag=2)
         insert(4, 'group-fixture', '图片元数据', typ=29)
         publish(db_path, target)
+        presentation_fixture.write(root, target, {'group-fixture':'项目协作群', 'private-fixture':'小虾'})
         save_keys()
         config(False, target)
         start()
@@ -233,7 +309,7 @@ def main():
         check('reader resumes after Room storage repair', len(events('group-fixture')) == 3 and len(messages('group-fixture')) == 3)
         check('WAL-only rows reach separate Room with exact 64-bit IDs', len(messages('private-fixture')) == 1 and messages('private-fixture')[0]['from'] == '9007199254740997' and messages('private-fixture')[0]['server_id'] == '9007199254740999')
         check('protobuf text and raw body are preserved', messages('group-fixture')[0]['text']['content'] == '群内不带提及的历史消息' and bool(messages('group-fixture')[0]['raw_content']))
-        check('outgoing and media metadata survive Room storage', messages('group-fixture')[1]['outgoing'] and messages('group-fixture')[2]['msgtype'] == 'image' and messages('group-fixture')[2]['media_status'] == 'metadata_only')
+        check('self and media metadata survive Room storage', messages('group-fixture')[1].get('self') and messages('group-fixture')[2]['msgtype'] == 'image' and messages('group-fixture')[2]['media_status'] == 'metadata_only')
         before = cursor()
         legacy = room_dir('group-fixture') / 'messages.jsonl'
         legacy.write_text(json.dumps({'event': {'type': 'org.aicat.message.received.v1', 'data': messages('group-fixture')[0]}}) + '\n')

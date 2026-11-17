@@ -10,8 +10,6 @@ import socket
 import sqlite3
 import subprocess
 import time
-import urllib.error
-import urllib.request
 
 spec = importlib.util.spec_from_file_location('local_fixture', Path(__file__).with_name('wecom-local.py'))
 fixture = importlib.util.module_from_spec(spec)
@@ -42,16 +40,15 @@ def main():
     home.mkdir()
     target.mkdir()
     binary = Path(args.binary).resolve()
-    report = {'passed': False, 'checks': [], 'command': ['python3', __file__, '--binary', str(binary), '--output', str(root)], 'coverage': 'Real MCP authentication and message services, Bun host, stock SQLite3MC, encrypted DB/WAL and Room storage; native UI execution replaced at the script boundary. No native UI or real messages.', 'binarySHA256': hashlib.sha256(binary.read_bytes()).hexdigest()}
+    report = {'passed': False, 'checks': [], 'command': ['python3', __file__, '--binary', str(binary), '--output', str(root)], 'coverage': 'Real MCP authentication and messages_send, Bun host, stock SQLite3MC, encrypted DB/WAL and Room storage; native UI execution replaced at the script boundary. No native UI or real messages.', 'binarySHA256': hashlib.sha256(binary.read_bytes()).hexdigest()}
     process = None
     run = 0
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
-    (home/'aicat.yaml').write_text('gateway:\n  addr: 127.0.0.1:' + str(port) + '\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n  wecom-local:\n    enabled: true\n    local:\n      accountId: 9007199254740995\n      dataDir: ' + json.dumps(str(target)) + '\n')
-    (home/'credentials').mkdir()
-    (home/'credentials/wecom-local.json').write_text(json.dumps({'accountId':'9007199254740995','dataDir':str(target),'key':fixture.BASE64_KEY}))
+    fixture.write_config(home, port, target)
+    fixture.write_credentials(home)
     requests = root/'script-requests.jsonl'
     mode = root/'script-mode'
     mode.write_text('normal')
@@ -68,6 +65,7 @@ def main():
         next_id += 1
         db.commit()
         fixture.publish(plain,target)
+        return 'wecom-local:'+str(next_id-1)
     insert('initial incoming')
     fixture.legacy_cursor(home,target)
 
@@ -78,6 +76,8 @@ def main():
     def cursor():
         files=list((home/'state/wecom-local').glob('*/cursor-*.json'))
         return int(json.loads(files[0].read_text())['position']) if files else 0
+    def sent_log():
+        return fixture.runtime_events(home/'logs/aicat.log','room message sent')
     def wait(fn, description, timeout=30):
         deadline=time.monotonic()+timeout
         while time.monotonic()<deadline:
@@ -105,83 +105,58 @@ def main():
             code=process.wait(timeout=15)
             process=None
             if not crash:assert code==0
-    def event(id,text='MCP reply 中文\n第二行',room='test-room',search='Unique test conversation'):
-        return {'specversion':'1.0','id':id,'source':'aicat-agent://mcp','type':'org.aicat.message.send.requested.v1','datacontenttype':'application/json','data':{'action':'send','roomid':room,'search_name':search,'msgtype':'text','text':{'content':text}}}
-    def mcp(value,auth=True,channel='wecom-local'):
-        body=json.dumps({'jsonrpc':'2.0','id':'test','method':'tools/call','params':{'name':'messages_send','arguments':{'channel':channel,'event':value}}}).encode()
-        headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':'2025-06-18'}
-        if auth:headers['Authorization']='Bearer '+(home/'mcp-token').read_text().strip()
-        req=urllib.request.Request('http://127.0.0.1:'+str(port)+'/mcp',body,headers)
-        try:
-            with urllib.request.urlopen(req,timeout=125) as response:
-                value=json.load(response)
-            assert 'error' not in value,value
-            return value['result']
-        except urllib.error.HTTPError as error:return {'httpStatus':error.code}
-    def receipt(result):
-        return result.get('structuredContent') or json.loads(result['content'][0]['text'])
-    def send_submit(value):
-        count=len(submitted())
-        future=executor.submit(mcp,value)
-        wait(lambda:len(submitted())==count+1,'script submission')
-        assert submitted()[-1]=={'searchName':value['data']['search_name'],'text':value['data']['text']['content']}
-        result=receipt(future.result(timeout=5))
-        assert result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result']
-        insert(value['data']['text']['content'],outgoing=True)
-        wait(lambda:cursor()==next_id-1,'outgoing local echo')
-        return result
-    def room_view():
-        with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/rooms') as response:
-            return next(r for r in json.load(response) if r['conversation']=='test-room')
-    def allow():
-        room=room_view()
-        settings={**room['settings'],'allowOutbound':True,'sendTarget':'Unique test conversation'}
-        request=urllib.request.Request('http://127.0.0.1:'+str(port)+'/api/rooms/'+room['id']+'/settings',json.dumps(settings).encode(),{'Content-Type':'application/json'},method='PUT')
-        with urllib.request.urlopen(request) as response:assert response.status==204
+    def send(text, reply_to=None, room=None):
+        arguments={'target_room_id':room or room_id,'text':text}
+        if reply_to is not None:arguments['reply_to']=reply_to
+        return fixture.mcp_call(home,port,'messages_send',arguments)
     try:
         start()
-        check('missing MCP authentication cannot execute sender',mcp(event('unauth'),False)['httpStatus']==401 and not submitted())
-        check('Room without external permission rejects authenticated sending',mcp(event('not-allowed')).get('isError') and not submitted())
-        allow()
-        for bad in [event('wrong-name',search='another target'),event('unknown-room',room='unknown'),event('not-bot')]:
-            result=mcp(bad,channel='wecom' if bad['id']=='not-bot' else 'wecom-local')
-            assert result.get('isError'),result
-        check('wrong client search target, unknown conversation and disabled BOT are rejected before scripts',not submitted())
-        value=event('confirmed')
-        result=receipt(mcp(value))
-        check('authenticated MCP persists the outgoing intent and returns client_script confirmation without an echo',result['status']=='sent' and result['result']['confirmation']=='client_script' and len(contexts())==2 and len(submitted())==1)
-        assert receipt(mcp(value))['status']=='sent'
-        conflict=event('confirmed','changed text')
-        check('same request returns original receipt and conflicting reuse is rejected',len(submitted())==1 and mcp(conflict).get('isError'))
-        insert(value['data']['text']['content'],outgoing=True)
+        room_id=fixture.room_of(port,'test-room')['id']
+        check('missing or wrong MCP authentication cannot execute sender',fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},False)['httpStatus']==401 and fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},'wrong')['httpStatus']==401 and not submitted())
+        missing=send('no target configured')
+        check('Room without a client search name does not run the script and returns an unconfirmed receipt',missing.get('status')!='sent' and not submitted())
+        check('unknown target Room and empty text are rejected before scripts',send('x',room='0'*64).get('isError') and send('  ').get('isError') and not submitted())
+        fixture.configure_room(port,'test-room',sendTarget='Unique test conversation')
+        log_before=[m['msgid'] for m in contexts()]
+        result=send('MCP reply 中文\n第二行')
+        check('authenticated messages_send runs the script once with the Room search name and returns client_script confirmation',result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result'] and submitted()==[{'searchName':'Unique test conversation','text':'MCP reply 中文\n第二行'}])
+        check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room']==room_id and e['status']=='sent' for e in sent_log()))
+        again=send('MCP reply 中文\n第二行')
+        check('each messages_send call sends exactly once without request deduplication',again['status']=='sent' and again['id']!=result['id'] and len(submitted())==2)
+        incoming=log_before[0]
+        send('reply with valid target',reply_to=incoming)
+        send('reply with unknown target',reply_to='wecom-local:999999')
+        ignored=fixture.runtime_events(home/'logs/aicat.log','room message reply target ignored')
+        check('reply_to is kept only when it names a platform message in the target Room',len(submitted())==4 and [e['replyTo'] for e in ignored]==['wecom-local:999999'] and any(e['replyTo']==incoming for e in sent_log()))
+        echo=insert('MCP reply 中文\n第二行',outgoing=True)
         wait(lambda:cursor()==next_id-1,'database echo')
-        check('later DB echo is retained as platform history without starting Agent',sum(m.get('local_id') is not None for m in contexts())==2)
+        row=next(m for m in contexts() if m['msgid']==echo)
+        check('later DB echo enters the Room as a self platform message from the bound account',row.get('self') and row['from']=='9007199254740995' and not row.get('historical'))
         stop();start()
-        check('restart retains Room permission and does not repeat sends',len(submitted())==1 and room_view()['settings']['allowOutbound'])
-        mode.write_text('fail');failure=receipt(mcp(event('script-failed','script failure')))
-        check('script failure remains unknown with a durable visible intent',failure['status']=='unknown' and 'script failure' not in failure['error'] and any(m['text']['content']=='script failure' for m in contexts()))
-        count=len(submitted());assert receipt(mcp(event('script-failed','script failure')))['status']=='unknown'
-        check('unknown send never automatically retries',len(submitted())==count)
-        mode.write_text('hold');timeout_receipt=receipt(mcp(event('script-timeout','timed out')))
+        check('restart retains Room search name and does not repeat sends',len(submitted())==4 and fixture.room_of(port,'test-room')['settings']['sendTarget']=='Unique test conversation')
+        mode.write_text('fail');count=len(submitted());failure=send('script failure')
+        check('script failure is reported as unknown without leaking text or target',failure['status']=='unknown' and 'script failure' not in failure.get('error','') and 'Unique test conversation' not in failure.get('error',''))
+        time.sleep(.5)
+        check('unknown send is never retried automatically',len(submitted())==count+1)
+        mode.write_text('hold');timeout_receipt=send('timed out')
         check('script timeout remains unknown',timeout_receipt['status']=='unknown')
         mode.write_text('normal');stop();start()
-        assert receipt(mcp(event('script-timeout','timed out')))['status']=='unknown'
-        check('timeout receipt survives restart without resubmission',len(submitted())==count+1)
+        check('timed-out send is not resubmitted after restart',len(submitted())==count+2)
         mode.write_text('slow');before=len(submitted())
-        first=executor.submit(mcp,event('parallel-first','parallel first'))
+        first=executor.submit(send,'parallel first')
         wait(lambda:len(submitted())==before+1,'first concurrent submission')
-        second=executor.submit(mcp,event('parallel-second','parallel second'))
+        second=executor.submit(send,'parallel second')
         time.sleep(.3);assert len(submitted())==before+1
-        assert receipt(first.result(timeout=30))['status']=='sent'
-        assert receipt(second.result(timeout=30))['status']=='sent'
+        assert first.result(timeout=30)['status']=='sent'
+        assert second.result(timeout=30)['status']=='sent'
         check('concurrent requests serialize native scripts',len(submitted())==before+2)
         mode.write_text('normal');insert('mobile incoming is not outgoing',flag=131090)
         wait(lambda:cursor()==next_id-1,'mobile incoming direction')
         mobile=next(m for m in contexts() if m.get('local_id')==str(next_id-1))
-        check('nested protobuf and 64-bit sender preserve exact text and direction',mobile['text']['content']=='mobile incoming is not outgoing' and not mobile.get('outgoing') and mobile['from']=='9007199254740997')
-        check('durable outbound records are separate from plain Room history and runtime tasks',bool(list(home.glob('rooms/*/outbound/*.json'))) and not list(home.glob('rooms/*/tasks/*')) and not list(home.glob('rooms/*/messages.jsonl')))
+        check('nested protobuf and 64-bit sender preserve exact text and direction',mobile['text']['content']=='mobile incoming is not outgoing' and not mobile.get('self') and mobile['from']=='9007199254740997')
+        check('no outbound ledger, delivery files, durable tasks or message journals are created',not list(home.glob('rooms/*/outbound')) and not list(home.glob('rooms/*/deliveries')) and not list(home.glob('rooms/*/tasks/*')) and not list(home.glob('rooms/*/messages.jsonl')) and all(m.get('local_id') for m in contexts()))
         stop()
-        for log in root.glob('serve-*.log'):assert fixture.BASE64_KEY not in log.read_text()
+        for log in [*root.glob('serve-*.log'),home/'logs/aicat.log']:assert fixture.BASE64_KEY not in log.read_text()
         report['scriptCalls']=len(submitted());report['passed']=True
     except Exception as error:
         report['error']=repr(error)

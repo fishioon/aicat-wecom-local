@@ -108,6 +108,7 @@ async function main() {
     });
     page.on("pageerror", (e) => errors.push(e.message));
     await rpc("SetPreferences", [{ language: "zh-Hans", theme: "light" }]);
+    await page.route("https://avatars.fixture.test/**", route => route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")}));
     await page.goto(url.href);
     await page.locator("#nav-extensions").click();
     await page.locator("#extension-wecom-local").click();
@@ -140,32 +141,39 @@ async function main() {
     assert(!JSON.stringify(await rpc("State")).includes(key));
     assert(!fs.readFileSync(path.join(home,"aicat.yaml"),"utf8").includes(key));
     await wait(async()=> (await rpc("ListRooms")).length>0);
-    const rooms=await rpc("ListRooms");assert(rooms.every(x=>!x.settings.automatic&&!x.settings.allowOutbound));
-    await page.locator("#nav-messages").click();await page.locator('[data-room-id="'+rooms[0].id+'"]').click();
-    await page.locator("#room-settings-toggle").click();await page.locator("#room-send-target").fill("Synthetic group");await page.locator("#room-advanced > summary").click();await page.locator("#room-prompt").fill("Room test prompt");await page.locator("#room-settings-save").click();
-    await wait(async()=> (await rpc("ReadRoomByID",[rooms[0].id])).settings.sendTarget==="Synthetic group");
+    await wait(async()=> (await rpc("ListRooms")).every(r=>r.presentation.name));
+    const rooms=await rpc("ListRooms");assert(rooms.every(x=>!x.settings.automatic&&x.settings.trigger.chat.enabled&&!x.settings.trigger.regex.enabled&&!x.settings.trigger.self.enabled));
+    report.checks.push("package declares no Room template, so new Rooms use the host default: not automatic, chat trigger only");
+    await page.locator("#nav-messages").click();await page.locator('[data-room-id="'+rooms[0].id+'"]').click();await page.locator("#room-settings").waitFor();
+    assert.equal(await page.locator(".room-header h1").innerText(),rooms[0].presentation.name);
+    assert.equal((await rpc("ReadRoomByID",[rooms[0].id])).presentation.members["9007199254740997"].name,"小虾");
+    assert.equal((await rpc("ReadRoomByID",[rooms[0].id])).presentation.avatar.startsWith("https://avatars.fixture.test/"),true);
+    await page.screenshot({path:path.join(root,"named-conversations.png"),fullPage:true});
+    report.checks.push("Actual package reads encrypted user/session databases and publishes contact/group names and avatar URLs; Room list and header use presentation metadata and member names reach the Room summary");
+    await page.locator("#room-send-target").fill("Synthetic group");await page.locator(".room-trigger > summary").click();await page.locator("#room-trigger-self").check();await page.locator("#room-self-pattern").fill("^#ai ");await page.locator("#room-advanced > summary").click();await page.locator("#room-prompt").fill("Room test prompt");await page.locator("#room-settings-save").click();
+    await wait(async()=>{const s=(await rpc("ReadRoomByID",[rooms[0].id])).settings;return s.sendTarget==="Synthetic group"&&s.prompt==="Room test prompt"&&s.trigger.self.enabled&&s.trigger.self.pattern==="^#ai "&&s.trigger.chat.enabled&&!s.automatic;});
     await page.screenshot({path:path.join(root,"client-room.png"),fullPage:true});
-    report.checks.push("real encrypted SQLite/WAL reader imports into unified Rooms with safe defaults; client search name and prompt are Room settings");
+    report.checks.push("real encrypted SQLite/WAL reader imports into unified Rooms with safe defaults; client search name, self trigger pattern and prompt are Room settings");
     const room = await rpc("ReadRoomByID", [rooms[0].id]);
-    await rpc("UpdateRoomSettings", [room.id, { ...room.settings, allowOutbound: true }]);
+    assert(!("messages" in room) && !("tasks" in room));
+    const scriptCalls = () => fs.existsSync(path.join(root, "script-calls")) ? fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").length : 0;
+    const logBefore = fs.readFileSync(path.join(home, "rooms", room.id, "context/messages.log"), "utf8");
     const outbound = "MCP-ui-status-" + "消息\n".repeat(2200);
     const response = await fetch("http://127.0.0.1:" + port + "/mcp", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + fs.readFileSync(path.join(home, "mcp-token"), "utf8").trim() },
-      body: JSON.stringify({ jsonrpc: "2.0", id: "ui-status", method: "tools/call", params: { name: "messages_send", arguments: { channel: "wecom-local", event: {
-        specversion: "1.0", id: "ui-status-send", source: "aicat-agent://mcp", type: "org.aicat.message.send.requested.v1", datacontenttype: "application/json",
-        data: { action: "send", roomid: room.conversation, msgtype: "text", text: { content: outbound } },
-      } } } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: "ui-status", method: "tools/call", params: { name: "messages_send", arguments: { target_room_id: room.id, text: outbound } } }),
     });
     assert.equal(response.status, 200);
     const envelope = await response.json();
     const receipt = envelope.result.structuredContent || JSON.parse(envelope.result.content[0].text);
     assert.equal(receipt.status, "sent");
     assert(receipt.parts.length > 1);
-    await wait(async () => (await page.locator("#messages-page").innerText()).includes("MCP-ui-status-"));
-    assert.equal((await rpc("ReadRoomByID", [room.id])).messages.find((row) => row.msgid === "ui-status-send").delivery.status, "sent");
+    assert.equal(scriptCalls(), receipt.parts.length);
+    assert.equal(fs.readFileSync(path.join(home, "rooms", room.id, "context/messages.log"), "utf8"), logBefore);
+    await wait(() => fs.readFileSync(path.join(home, "logs/aicat.log"), "utf8").split("\n").some(line => line.includes('msg="room message sent"') && line.includes("room=" + room.id)));
     await page.screenshot({ path: path.join(root, "mcp-room-status.png"), fullPage: true });
-    report.checks.push("real authenticated MCP sends Unicode parts through the package script fixture; persisted Room receipt and unified message UI refresh without a manual send form");
+    report.checks.push("real authenticated MCP messages_send splits long Unicode text into parts through the package script fixture; the send is recorded in the runtime log and not in the Room message log");
     await page.locator("#nav-extensions").click();
     await page.locator("#extension-wecom-local").click();
     const databaseFile = path.join(fixture, "database/message.db");

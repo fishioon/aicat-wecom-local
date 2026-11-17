@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { openDatabase } from "./sqlite";
+import { PresentationReader } from "./presentation";
 const maxImage = 128 << 20;
 import {
   bodyFields,
@@ -63,8 +64,10 @@ export class Source {
   private db?: Database;
   private previous = "";
   private metadataAfter = 0n;
+  private presentation: PresentationReader;
   constructor(readonly config: LocalConfig) {
     validateConfig(config);
+    this.presentation = new PresentationReader(config);
   }
   useMessageMetadataAfter(position: string) {
     if (
@@ -161,7 +164,7 @@ export class Source {
         bytes += row.content.length;
         if (bytes > 32 << 20) break;
         const type = classify(Number(row.content_type)),
-          outgoing = String(row.sender_id ?? 0n) === this.config.accountId;
+          own = String(row.sender_id ?? 0n) === this.config.accountId;
         const millis = Number(row.send_time * 1000n);
         if (!Number.isSafeInteger(millis))
           throw Error("INVALID_MESSAGE_TIMESTAMP");
@@ -172,7 +175,7 @@ export class Source {
         const message = {
           msgid: `wecom-local:${row.message_id}`,
           action: "send",
-          from: outgoing
+          from: own
             ? this.config.accountId
             : row.sender_id && row.sender_id !== 0n
               ? String(row.sender_id)
@@ -188,7 +191,7 @@ export class Source {
           sequence: String(row.sequence ?? 0n),
           content_type: Number(row.content_type),
           flag: Number(row.flag),
-          outgoing,
+          self: own,
           room_type: metadata
             ? conversationType(row.conversation_id, this.config.accountId)
             : "unknown",
@@ -217,6 +220,11 @@ export class Source {
     } finally {
       this.db!.exec("ROLLBACK");
     }
+  }
+
+  presentations() {
+    this.refresh();
+    return this.presentation.read(this.db!);
   }
 
   latestCursor(): Position {

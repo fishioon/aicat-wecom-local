@@ -9,6 +9,7 @@ type API = {
   configuration: { accountId: string; dataDir: string; key: string };
   native: { sqliteLibrary: string; userHome: string; initializer?: string; sendScript?: string };
   signal: AbortSignal;
+  updateRoom?(presentation: Record<string, unknown>): Promise<unknown>;
   publish(message: Record<string, unknown>): Promise<unknown>;
   status(phase: string, error?: string): void;
 };
@@ -22,6 +23,7 @@ export function createChannel(api: API) {
   let closed=false, sending=false, timer: ReturnType<typeof setTimeout>|undefined;
   let polling: Promise<void>=Promise.resolve();
   let cursorFile="";
+  const presentations=new Map<string,string>();
   function store(file: string, value: unknown) {
     const temp=file+".next",fd=fs.openSync(temp,"w",0o600);
     try {fs.writeFileSync(fd,JSON.stringify(value));fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
@@ -35,12 +37,18 @@ export function createChannel(api: API) {
     let delay=1000;
     try {
       const rows=source.updates(cursor);
+      if(api.updateRoom) for(const presentation of source.presentations()) {
+        const signature=JSON.stringify(presentation);
+        if(presentations.get(presentation.roomid)===signature) continue;
+        await api.updateRoom(presentation);
+        presentations.set(presentation.roomid,signature);
+      }
       api.status("connected");
       for(const row of rows) {
         if(closed) break;
         const message=row.message as Record<string, unknown>;
         const localID=typeof message.local_id==="string" ? message.local_id : "0";
-        const historical=BigInt(localID)<=baseline || message.from===local.accountId || !message.from || message.sender_kind==="room";
+        const historical=BigInt(localID)<=baseline || !message.from || message.sender_kind==="room";
         await api.publish({...message,...(historical ? {historical:true} : {})});
         save(row.cursor);cursor=row.cursor;
       }
