@@ -1,4 +1,4 @@
-import argparse,importlib.util,json,os,signal,socket,sqlite3,subprocess,threading,time,hashlib,shlex
+import argparse,base64,importlib.util,json,os,signal,socket,sqlite3,subprocess,threading,time,hashlib,shlex
 from pathlib import Path
 import presentation_fixture
 spec=importlib.util.spec_from_file_location('send_fixture',Path(__file__).with_name('wecom-local-send.py'))
@@ -6,35 +6,58 @@ base=importlib.util.module_from_spec(spec);spec.loader.exec_module(base)
 fixture=base.fixture
 
 def main():
- p=argparse.ArgumentParser();p.add_argument('--binary',default='bin/aicat-cli-e2e');p.add_argument('--output');args=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--binary',default='bin/aicat-cli-e2e');p.add_argument('--output');p.add_argument('--only-replies',action='store_true');args=p.parse_args()
  os.umask(0o077)
  root=Path(args.output or ('build/wecom-local-agent-'+time.strftime('%Y%m%d-%H%M%S'))).resolve();root.mkdir(parents=True,exist_ok=False)
  home=root/'home';target=root/'database';home.mkdir();target.mkdir()
  binary=Path(args.binary).resolve();runtime=binary.parent/'channel-host'
  account='9007199254740995';peer='9007199254740997';chat='S:'+account+'_'+peer
+ excluded_peer='9007199254740998';excluded_chat='S:'+excluded_peer+'_'+account
+ external_peer='9007199254740999';external_chat='S:'+account+'_'+external_peer
+ foreign_peer='9007199254741000';foreign_chat='S:'+account+'_'+foreign_peer
+ group_chat='R:100';unremarked_peer='9007199254741001';external_remark='ai.外部备注 '
+ own_name='自己';own_avatar='https://avatars.fixture.test/self.png'
+ own_description='我是虾虾，私云科技的 AI 助理。';own_description_field=53;conflicting_description=None
+ def write_contacts(remark, excluded_remark='AI.非匹配'):
+  presentation_fixture.write(root,target,{chat:'私聊',excluded_chat:'ai.会话标题',external_chat:'外部会话',group_chat:'企微群'},
+   colleague_remarks={int(peer):remark,int(foreign_peer):'ai.外企备注'},
+   external_remarks={int(external_peer):('外部旧备注',external_remark), int(excluded_peer):(excluded_remark,'')},
+   employees=(int(peer),int(excluded_peer)), foreign_employees=(int(foreign_peer),),
+   extra_names={int(excluded_peer):'ai.普通昵称',int(external_peer):'外部联系人',int(foreign_peer):'外企人员',int(unremarked_peer):'ai.仅昵称'}, self_name=own_name, self_avatar=own_avatar, self_description=own_description, self_description_field=own_description_field, conflicting_description=conflicting_description)
  with socket.socket() as listener:listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
  fake=root/'codex-local-agent.cjs';fake.write_bytes(Path(__file__).with_name('fixtures').joinpath('codex-local-agent.cjs').read_bytes())
  codex=root/'codex';codex.write_text('#!/bin/sh\nexec '+shlex.quote(str(runtime/'bun'))+' '+shlex.quote(str(fake))+' "$@"\n');codex.chmod(0o700)
- script=root/'send-script';script.write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\np=Path('+repr(str(root/'submissions.jsonl'))+')\nwith p.open("a") as f:f.write(json.dumps(json.load(sys.stdin))+"\\n")\n');script.chmod(0o700)
+ script=root/'send-script';script.write_text('#!/usr/bin/python3\nimport hashlib,json,sys\nfrom pathlib import Path\np=Path('+repr(str(root/'submissions.jsonl'))+')\nrequest=json.load(sys.stdin)\nif "imagePath" in request:request["sha256"]=hashlib.sha256(Path(request["imagePath"]).read_bytes()).hexdigest()\nwith p.open("a") as f:f.write(json.dumps(request)+"\\n")\n');script.chmod(0o700)
  fixture.write_config(home,port,target,codex=codex);fixture.write_credentials(home)
  plain=root/'plain.db';db=sqlite3.connect(plain,check_same_thread=False);lock=threading.RLock()
- db.executescript('PRAGMA page_size=4096;PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE message_table(message_id INTEGER PRIMARY KEY,server_id INTEGER,sequence INTEGER,sender_id INTEGER,conversation_id TEXT,content_type INTEGER,send_time INTEGER,flag INTEGER,content BLOB);')
+ db.executescript('PRAGMA page_size=4096;PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE message_table(message_id INTEGER PRIMARY KEY,server_id INTEGER,sequence INTEGER,sender_id INTEGER,conversation_id TEXT,content_type INTEGER,send_time INTEGER,flag INTEGER,content BLOB,client_id TEXT,extra_content BLOB);')
  sequence=0
- def insert(text,room=chat,own=False,age=0,typ=0):
+ def insert(text,room=chat,own=False,age=0,typ=0,sender=None,flush=True,client_id=None,extra=None):
   nonlocal sequence
+  sender = account if own else sender or {external_chat:external_peer, foreign_chat:foreign_peer}.get(room,peer)
   with lock:
    sequence+=1;id=sequence
-   db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(id,id,id,int(account) if own else int(peer),room,typ,int(time.time())-age,83886080,base.native_proto(text)))
-   db.commit();fixture.publish(plain,target);return str(id)
+   db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?,?,?)',(id,id,id,int(sender),room,typ,int(time.time())-age,83886080,text if isinstance(text,bytes) else base.native_proto(text),client_id,extra))
+   if flush:
+    db.commit();fixture.publish(plain,target)
+   return str(id)
  insert('recent history must not trigger')
  insert('internal control row',room='')
- presentation_fixture.write(root,target,{chat:'私聊','unconfigured':'未配置会话'})
+ insert('excluded chat history',room=excluded_chat)
+ write_contacts('小虾')
  def lines(file):
   if not file.exists():return []
   data=file.read_text();return [json.loads(x) for x in data[:data.rfind('\n')+1].splitlines()]
  def submissions():return lines(root/'submissions.jsonl')
  def trace():return lines(root/'codex-trace.jsonl')
  def contexts():return [x for f in home.glob('rooms/*/context/messages.log') for x in lines(f)]
+ def agent_message(id):
+  for event in trace():
+   if event.get('method') in ('turn/start','turn/steer'):
+    payload=json.loads(event['params']['input'][0]['text'])
+    for message in payload['trigger_messages']:
+     if message['msgid']=='wecom-local:'+id:return message
+  raise AssertionError('missing Agent message '+id)
  def tasks():return fixture.runtime_tasks(root/('serve-'+str(run)+'.log'))
  def cursor():
   files=list((home/'state/wecom-local').glob('*/cursor-*.json'));return json.loads(files[0].read_text()) if files else {}
@@ -45,9 +68,8 @@ def main():
    if fn():return
    time.sleep(.1)
   raise AssertionError('timeout: '+label)
- def task(id):return next((t for t in tasks() if t['trigger'].get('local_id')==id),None)
  def completed(id,status='completed'):return any(t['trigger'].get('local_id')==id and t['status']==status for t in tasks())
- def echoed(text):return [m for m in contexts() if m.get('self') and m['text']['content']==text]
+ def echoed(text):return [m for m in contexts() if m.get('self') and m.get('text',{}).get('content')==text]
  process=None;run=0;done=threading.Event();release_echo=threading.Event();errors=[]
  def writer():
   handled=0
@@ -55,9 +77,15 @@ def main():
    try:
     rows=submissions()
     for row in rows[handled:]:
-     assert row['searchName']=='小虾新备注'
-     if 'delayed-echo' in row['text'] and not release_echo.wait(25):raise AssertionError('delayed echo was not released')
-     insert(row['text'],own=True);handled+=1
+     assert row['searchName'] in ('小虾新备注','ai.外部备注','企微群')
+     reply_room={'ai.外部备注':external_chat,'企微群':group_chat}.get(row['searchName'],chat)
+     if 'imagePath' in row:
+      if not (root/'skip-image-echo').exists():
+       insert('',room=reply_room,own=True,typ=4)
+     else:
+      if 'delayed-echo' in row['text'] and not release_echo.wait(25):raise AssertionError('delayed echo was not released')
+      insert(row['text'],room=reply_room,own=True)
+     handled+=1
    except Exception as e:errors.append(repr(e));return
  thread=threading.Thread(target=writer);thread.start()
  def start():
@@ -72,7 +100,7 @@ def main():
   if process:
    process.send_signal(signal.SIGTERM);code=process.wait(timeout=20);process=None;assert code==0
  def settled():
-  wait(lambda:len([r for r in submissions()])==sum(1 for m in contexts() if m.get('self') and m['text']['content'].startswith('自动回复 ')) and int(cursor()['position'])==sequence,'reply echoes settled');time.sleep(.6)
+  wait(lambda:len([r for r in submissions()])==sum(1 for m in contexts() if m.get('self') and m.get('text',{}).get('content','').startswith('自动回复 ')) and int(cursor()['position'])==sequence,'reply echoes settled');time.sleep(.6)
  def own_trigger(text):
   before=len(tasks());sent=len(submissions());id=insert(text,own=True)
   wait(lambda:completed(id),'self trigger '+text);wait(lambda:len(echoed('自动回复 '+text))==1,'self reply echo');settled()
@@ -85,7 +113,7 @@ def main():
   check('blank internal conversation rows are not exported or allowed to block presentation sync',len(metadata_files)==1)
   check('real encrypted contacts/session metadata reaches isolated Room presentation without replaying messages', any(json.loads(p.read_text()).get('name')=='小虾' for p in metadata_files))
   before_log={str(p):p.read_bytes() for p in home.glob('rooms/*/context/messages.log')}
-  presentation_fixture.write(root,target,{chat:'私聊','unconfigured':'未配置会话'},'小虾新备注')
+  write_contacts('小虾新备注')
   wait(lambda:any(json.loads(p.read_text()).get('name')=='小虾新备注' for p in home.glob('rooms/*/presentation.json')),'metadata-only contact rename')
   check('metadata-only contact/group renames do not append messages or start Agent',before_log=={str(p):p.read_bytes() for p in home.glob('rooms/*/context/messages.log')} and not tasks() and not trace())
   check('first activation starts at the latest database row without importing history or starting Agent',not contexts() and not tasks() and not trace())
@@ -93,20 +121,122 @@ def main():
   time.sleep(.3);check('new messages reach the Room but do not start Agent before the Room enables automation',len(contexts())==1 and not tasks() and not trace())
   room_id=fixture.configure_room(port,chat,automatic=True)
   check('the host default Room trigger applies when the package declares no Room template',fixture.room_of(port,chat)['settings']['trigger']==fixture.trigger(chat=True))
-  own=insert('#ai own text while self is off',own=True);insert('old incoming',age=700);insert('other Room',room='unconfigured');insert('media',typ=29)
+  if args.only_replies:
+   def quote(client):
+    raw=client.encode()
+    fields=bytes([18,len(raw)])+raw+b'\x52\x06@other'
+    return b'\xd2\x3e'+bytes([len(fields)])+fields
+   url='https://article.fixture.invalid/original'
+   card=('<msg><appmsg><title>原文章</title><url>'+url+'</url></appmsg></msg>').encode()
+   parent=insert(card,typ=20,own=True,client_id='direct-parent')
+   insert('other conversation',room=group_chat,own=True,client_id='direct-parent')
+   insert('not the parent',own=True,client_id='newer-text')
+   wait(lambda:int(cursor()['position'])==sequence,'article and decoy in history')
+   request=insert('收藏引用文章',extra=quote('direct-parent'))
+   wait(lambda:completed(request),'quoted article turn')
+   incoming=agent_message(request)
+   check('the inbound quote keeps its text and identifies the unique earlier article in this Room',incoming.get('reply_to')=='wecom-local:'+parent and incoming['text']['content']=='收藏引用文章' and not incoming.get('mention_ids'))
+   wait(lambda:echoed('自动回复 '+url),'Agent looks up the original article by reply_to and replies with its URL')
+   check('the observed outgoing message uses the URL from the referenced card')
+   def wire(number, payload):
+    def varint(n):
+     value=bytearray()
+     while n>=128:
+      value.append((n&127)|128);n >>= 7
+     value.append(n);return bytes(value)
+    return varint(number*8+2)+varint(len(payload))+payload
+   source_url='https://mp.weixin.qq.com/s?__biz=fixture&mid=1&sn=fixture%2B'
+   preview='https://mmbiz.qpic.cn/sz_mmbiz_jpg/'+('p'*120)+'/0?wx_fmt=jpeg'
+   heading=wire(3,'分享的原文标题'.encode())
+   thumb=wire(7,wire(1,preview.encode()))
+   article_link=wire(1,source_url.encode())
+   def card_fields(label,payload):
+    record=insert(payload,typ=13,own=True,client_id=label)
+    wait(lambda:any(m['local_id']==record for m in contexts()),label)
+    return next(m for m in contexts() if m['local_id']==record)
+   forwarded=card_fields('native-article',article_link+heading+thumb)
+   check('native forwarded link exposes its exact original URL and title without synthetic text',forwarded['msgtype']=='link' and forwarded['action']=='send' and forwarded['link']=={'title':'分享的原文标题','description':'','link_url':source_url,'image_url':preview} and 'text' not in forwarded and 'media_status' not in forwarded)
+   request=insert('收藏引用文章',extra=quote('native-article'))
+   wait(lambda:completed(request) and echoed('自动回复 '+source_url),'Agent follows reply_to to the native article URL')
+   for label,payload in [('preview only',heading+thumb),('preview as target',wire(1,preview.encode())+heading),('ambiguous target',article_link+wire(1,b'https://example.org/other')+thumb),('invalid target',wire(1,b'javascript:alert(1)')+thumb)]:
+    partial=card_fields(label,payload)
+    check(label+' omits text and exposes only preview image without article link',partial['msgtype']=='link' and partial['link']['link_url']=='' and partial['link']['image_url']==preview and 'text' not in partial and 'media_status' not in partial)
+   request=insert('存到我的知识库',extra=quote('preview only'))
+   wait(lambda:completed(request) and echoed('要收藏这张图片，还是发文章链接或正文？'),'preview clarification reaches the outgoing channel')
+   check('Agent received the confirmation rule in trusted Room instructions',any('得到答复前不要写入知识库' in frame.get('params',{}).get('developerInstructions','') for frame in trace()))
+   insert('outside',room=group_chat,own=True,client_id='outside')
+   insert('dupe one',own=True,client_id='dupe')
+   insert('dupe two',own=True,client_id='dupe')
+   for label,extra in [('ordinary',None),('duplicate',quote('dupe')),('other room',quote('outside')),('malformed',quote('dupe')[:-1]),('future',quote('future'))]:
+    current=insert(label,extra=extra,own=True,flush=label!='future')
+    if label=='future':insert('later',own=True,client_id='future')
+    wait(lambda:any(m['local_id']==current for m in contexts()),label)
+    row=next(m for m in contexts() if m['local_id']==current)
+    check(label+' preserves plain text without a guessed parent',row['text']['content']==label and 'reply_to' not in row)
+   report['passed']=True
+   return
+  own=insert('#ai own text while self is off',own=True)
+  insert('old incoming',age=700)
+  skipped=insert('qualified sender in unqualified Room',room=excluded_chat)
+  foreign=insert('other company with native userid',room=foreign_chat)
+  external=insert('external Room uses raw external remark',room=external_chat)
+  insert('internal control row after startup',room='')
   wait(lambda:int(cursor()['position'])==sequence,'ignored messages');time.sleep(.5)
+  check('an explicit external contact requires a lower-case ai. remark even when native identity or an ai. nickname is available', not fixture.room_of(port,excluded_chat) and all(m.get('local_id')!=skipped for m in contexts()))
+  check('a native userid from a different company does not admit the Room', not fixture.room_of(port,foreign_chat) and all(m.get('local_id')!=foreign for m in contexts()))
+  check('external contact Room uses its raw relation remark', fixture.room_of(port,external_chat)['presentation']['name']=='ai.外部备注' and any(m.get('local_id')==external for m in contexts()))
+  write_contacts('小虾新备注','ai.刚加入')
+  admitted=insert('only future messages after a remark change',room=excluded_chat,sender=excluded_peer)
+  wait(lambda:fixture.room_of(port,excluded_chat) and int(cursor()['position'])==sequence,'newly admitted Room')
+  check('a remark change admits later rows without replaying an already filtered row', [m['local_id'] for m in contexts() if m['roomid']==excluded_chat]==[admitted])
+  check('external contacts can supply their original remarks field', next(m for m in contexts() if m['local_id']==admitted)['sender_remark']=='ai.刚加入')
+  remark_db=target/'user.db'
+  unreadable=target/'remarks-invalid'
+  unreadable.write_bytes(b'broken fixture database')
+  unreadable.replace(remark_db)
+  held_cursor=cursor()['position']
+  pending=insert('read error keeps its cursor',room=excluded_chat)
+  wait(lambda:any(event.get('phase')=='error' for event in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'message channel status')),'remark read error')
+  check('unreadable remark database pauses delivery with the cursor intact', cursor()['position']==held_cursor and all(m.get('local_id')!=pending for m in contexts()))
+  write_contacts('小虾新备注','ai.刚加入')
+  wait(lambda:any(m.get('local_id')==pending for m in contexts()),'remark reading recovers')
   own_row=next(m for m in contexts() if m.get('local_id')==own)
   check('own account messages are published with self non-historical platform messages',own_row.get('self') and own_row['from']==account and not own_row.get('historical'))
-  check('own messages with self disabled, stale, non-text and non-automatic Room messages never trigger Agent',not tasks() and not submissions())
+  check('own messages with self disabled, stale and non-automatic Room messages never trigger Agent',not tasks() and not submissions())
   first=insert('auto-one');wait(lambda:completed(first),'automatic MCP reply')
   wait(lambda:len(echoed('自动回复 auto-one'))==1,'own reply read');settled()
-  first_message=next(m for m in contexts() if m.get('local_id')==first)
   call=next(x for x in trace() if x.get('kind')=='mcp_result' and x['name']=='messages_send')
-  check('whole chain: plugin message reaches Room, chat trigger starts Agent, Agent calls aicat MCP messages_send and the plugin script sends to the contact name it resolved from the client database',task(first)['triggerReason']=='chat' and submissions()==[{'searchName':'小虾新备注','text':'自动回复 auto-one'}] and call['ok'] and call['result']['status']=='sent' and call['result']['result']['confirmation']=='client_script')
+  check('whole chain: plugin message reaches Room, chat trigger starts Agent, Agent calls aicat MCP messages_send and the plugin script sends to the contact name it resolved from the client database',submissions()==[{'searchName':'小虾新备注','text':'自动回复 auto-one'}] and call['ok'] and call['result']['status']=='sent' and call['result']['result']['confirmation']=='client_script')
   sent=fixture.runtime_events(home/'logs/aicat.log','room message sent')
-  check('Agent send is recorded in the runtime log with the Room and a reply_to that names the trigger message',any(e['room']==room_id and e['replyTo']==first_message['msgid'] and e['status']=='sent' for e in sent))
+  check('Agent send is recorded in the runtime log with the Room',any(e['room']==room_id and e['status']=='sent' for e in sent))
   check('the Agent reply returns to the Room only as a self DB echo and does not trigger again',len(tasks())==1 and len(submissions())==1 and all(m.get('local_id') for m in contexts()))
-  held=insert('hold-agent');wait(lambda:completed(held,'running'),'active task')
+  check('Agent receives the actual colleague remark and self echoes omit it',agent_message(first)['sender_remark']=='小虾新备注' and 'sender_remark' not in echoed('自动回复 auto-one')[0])
+  first_thread=next(frame['params']['threadId'] for frame in trace() if frame.get('method')=='turn/start' and frame['params'].get('clientUserMessageId')=='wecom-local:'+first)
+  check('current account name, avatar and named personal biography reach the first Agent turn',any(frame.get('method')=='thread/start' and own_description in frame['params']['developerInstructions'] for frame in trace()) and fixture.room_of(port,chat)['settings']['context']['self_avatar']==own_avatar)
+  before_profile_tasks=len(tasks());before_profile_log=len(contexts())
+  own_name='虾虾工作';own_avatar='https://avatars.fixture.test/work.png';own_description='先给结论，简洁回复，不重复总结。';own_description_field=90;write_contacts('小虾新备注','ai.刚加入')
+  wait(lambda:'虾虾工作' in fixture.room_of(port,chat)['settings']['prompt'],'account profile refresh')
+  check('own profile changes update defaults without publishing chat or triggering Agent',len(tasks())==before_profile_tasks and len(contexts())==before_profile_log and fixture.room_of(port,chat)['settings']['context']['self_avatar']==own_avatar)
+  check('both proven SelfAttrInfo collections support a personal biography update',own_description in fixture.room_of(port,chat)['settings']['prompt'])
+  fixture.configure_room(port,chat,prompt='ROOM_PERSONA_OVERRIDE')
+  own_description='新的渠道身份说明';write_contacts('小虾新备注','ai.刚加入')
+  def account_defaults():
+   files=list((home/'state/channel-defaults').glob('*.json'))
+   return json.loads(files[0].read_text()) if files else {}
+  wait(lambda:own_description in account_defaults().get('prompt',''),'overridden channel biography updates')
+  check('a Room prompt overrides a changed account biography',fixture.room_of(port,chat)['settings']['prompt']=='ROOM_PERSONA_OVERRIDE')
+  fixture.configure_room(port,chat,prompt=account_defaults()['prompt'])
+  own_description='';write_contacts('小虾新备注','ai.刚加入')
+  wait(lambda:'新的渠道身份说明' not in fixture.room_of(port,chat)['settings']['prompt'],'biography clearing')
+  check('clearing a personal biography removes its prior prompt content without resetting the Room',json.loads((home/'rooms'/room_id/'room.json').read_text())['runtime']['threadId']==first_thread)
+  profile_errors=sum(event.get('level')=='ERROR' for event in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'message channel status'))
+  conflicting_description='冲突的另一份个人简介';write_contacts('小虾新备注','ai.刚加入')
+  wait(lambda:sum(event.get('level')=='ERROR' for event in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'message channel status'))>profile_errors,'conflicting biography error')
+  check('conflicting named biographies retain the last successful defaults instead of choosing one',conflicting_description not in account_defaults()['prompt'])
+  held=insert('hold-agent');wait(lambda:completed(held,'running'),'active task while the profile is inconsistent')
+  check('profile synchronization errors keep the message pipeline running on the last successful defaults',completed(held,'running'))
+  conflicting_description=None;write_contacts('小虾新备注','ai.刚加入')
+  check('the next task updates the same thread with the new account identity',any(frame.get('method')=='thread/inject_items' and frame['params']['threadId']==first_thread and any(item.get('role')=='developer' and '虾虾工作' in item['content'][0]['text'] for item in frame['params']['items']) for frame in trace()))
   follow=insert('release-agent');wait(lambda:completed(held) and completed(follow),'steered messages');settled()
   check('active Room uses existing turn/steer with full trigger messages',any(x.get('method')=='turn/steer' and 'release-agent' in json.dumps(x,ensure_ascii=False) for x in trace()) and len(submissions())==2)
   failed=insert('auth-error');wait(lambda:completed(failed),'MCP rejection')
@@ -115,8 +245,6 @@ def main():
   check('new messages continue after a rejected reply without replaying it',len(submissions())==3)
   mark=len(trace());forged=insert('forged-target');wait(lambda:completed(forged),'forged target');time.sleep(.3)
   check('messages_send to an unknown Room is rejected without reaching the sender',len(submissions())==3 and [x['ok'] for x in trace()[mark:] if x.get('kind')=='mcp_result']==[False] and any(x.get('kind')=='mcp_call' and x['arguments']['target_room_id']=='not-a-room' for x in trace()[mark:]))
-  bogus=insert('bogus-reply-to');wait(lambda:completed(bogus),'bogus reply target');settled()
-  check('reply_to outside the target Room is dropped while the message is still sent once',len(submissions())==4 and any(e['replyTo']=='wecom-local:not-in-room' for e in fixture.runtime_events(home/'logs/aicat.log','room message reply target ignored')))
   before=len(tasks());delayed=insert('delayed-echo');began=time.monotonic();wait(lambda:completed(delayed),'script completion before database echo',seconds=10)
   report['taskCompletionBeforeEchoMs']=round((time.monotonic()-began)*1000,2)
   check('Agent task completes from the MCP receipt while its self DB echo is withheld, and the send is absent from messages.log',not echoed('自动回复 delayed-echo') and len(tasks())==before+1)
@@ -127,9 +255,9 @@ def main():
   plain_own=insert('plain own text',own=True);wait(lambda:int(cursor()['position'])==sequence,'plain own');time.sleep(.6)
   check('with self enabled, own messages that do not match the self pattern do not trigger',len(tasks())==before and len(submissions())==sent_before)
   peer_cmd=insert('#ai from peer is only chat');wait(lambda:completed(peer_cmd),'peer chat');settled()
-  check('messages from others never trigger through the self rule',task(peer_cmd)['triggerReason']=='chat')
+  check('a matching direct message from the peer receives a single reply',len(submissions())==sent_before+1 and submissions()[-1]['text']=='自动回复 #ai from peer is only chat')
   id,before,sent_before=own_trigger('#ai own command')
-  check('own message matching the self pattern triggers Agent with reason self',task(id)['triggerReason']=='self' and submissions()[-1]=={'searchName':'小虾新备注','text':'自动回复 #ai own command'})
+  check('own message matching the self pattern triggers Agent',submissions()[-1]=={'searchName':'小虾新备注','text':'自动回复 #ai own command'})
   check('the echoed Agent reply does not match the self pattern and does not retrigger',len(tasks())==before+1 and len(submissions())==sent_before+1)
   fixture.configure_room(port,chat,trigger=fixture.trigger(chat=True))
   before=len(tasks());off=insert('#ai own command after disabling',own=True);wait(lambda:int(cursor()['position'])==sequence,'self off');time.sleep(.6)
@@ -146,9 +274,79 @@ def main():
   check('restart discards interrupted work without task recovery or another reply',not tasks() and len(submissions())==count)
   final=insert('after-crash');wait(lambda:completed(final),'post-crash task');settled()
   check('the resumed Room processes a new message after crash without replaying history',len(submissions())==count+1)
+  media=insert('media',typ=29);wait(lambda:completed(media),'media task');settled()
+  check('non-text messages trigger through the chat rule like text messages',len(submissions())==count+2)
   check('Agent reads the single plain message log without journal, outbound ledger or task files',not list(home.glob('rooms/*/messages.jsonl')) and not list(home.glob('rooms/*/outbound')) and not list(home.glob('rooms/*/tasks/*.json')))
   aicat_log=(home/'logs/aicat.log').read_text()
   check('runtime logs contain info and error independently of message history','level=INFO' in aicat_log and base.fixture.BASE64_KEY not in aicat_log)
+  assert not errors,errors
+  fixture.configure_room(port,external_chat,automatic=True)
+  question=insert('external-auto',room=external_chat);wait(lambda:completed(question),'external contact automatic reply');settled()
+  check('both the same-company employee without an ai remark and the external contact with an ai remark receive replies through MCP',submissions()[-1]=={'searchName':'ai.外部备注','text':'自动回复 external-auto'})
+  check('the external sender keeps its local ID and its raw preferred remark reaches Room and Agent',agent_message(question)['from']==external_peer and agent_message(question)['sender_remark']==external_remark and next(m for m in contexts() if m['local_id']==question)['sender_remark']==external_remark)
+  insert('group ready',room=group_chat);wait(lambda:fixture.room_of(port,group_chat),'group Room created')
+  fixture.configure_room(port,group_chat,automatic=True,trigger=fixture.trigger(regex='^group-remark'))
+  group_external=insert('group-remark external',room=group_chat,sender=external_peer);wait(lambda:completed(group_external),'group external sender');settled()
+  group_unremarked=insert('group-remark unremarked',room=group_chat,sender=unremarked_peer);wait(lambda:completed(group_unremarked),'group unremarked sender');settled()
+  check('group Agent inputs use each actual sender and omit remarks for display names alone',agent_message(group_external)['sender_remark']==external_remark and agent_message(group_unremarked)['from']==unremarked_peer and 'sender_remark' not in agent_message(group_unremarked))
+  mark=len(trace())
+  old_position=cursor()['position']
+  second_log=home/'rooms'/fixture.room_of(port,external_chat)['id']/'context/messages.log'
+  kept=second_log.with_suffix('.kept')
+  second_log.rename(kept);second_log.mkdir()
+  first_part=insert('batch request',flush=False)
+  other=insert('other Room request',room=external_chat,flush=False)
+  context_only=insert('own context only',own=True,flush=False)
+  last_part=insert('batch hold-agent',flush=False)
+  ignored_batch=insert('unmatched group text',room=group_chat)
+  wait(lambda:any(external_chat in row.get('error','') for row in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'room publish failed')), 'second Room fails')
+  first_history=home/'rooms'/room_id/'context/messages.log'
+  check('failure in the second Room leaves first Room rows on disk, the cursor unchanged and no Agent handoff',
+        cursor()['position']==old_position and any(m['local_id']==last_part for m in lines(first_history))
+        and not any(e.get('method') in ('turn/start','turn/steer') for e in trace()[mark:]))
+  second_log.rmdir();kept.rename(second_log)
+  wait(lambda:completed(other) and completed(last_part,'running') and int(cursor()['position'])>=int(ignored_batch),'batch delivered to both Rooms')
+  def batch_inputs():
+   return [[m['msgid'].removeprefix('wecom-local:') for m in json.loads(e['params']['input'][0]['text'])['trigger_messages']]
+           for e in trace()[mark:] if e.get('method') in ('turn/start','turn/steer')]
+  check('one ordered Agent input per matching Room, all unmatched messages retained as context',
+        sorted(batch_inputs())==sorted([[first_part,last_part],[other]]) and
+        all(any(m['local_id']==i for m in contexts()) for i in [context_only,ignored_batch]))
+  follow_one=insert('batch followup',flush=False)
+  follow_two=insert('release batch')
+  wait(lambda:completed(follow_two) and completed(first_part),'next batch steered into active turn')
+  check('the next publish is a separate ordered input to the active Room',batch_inputs()[-1]==[follow_one,follow_two] and len(batch_inputs())==3)
+  before=len(submissions());mark=len(trace())
+  image=insert('发一张图');wait(lambda:completed(image),'Agent image send')
+  wait(lambda:any(row.get('self') and row['msgtype']=='image' for row in contexts()),'own image echo')
+  receipt=next(r['result'] for r in trace()[mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_send')
+  submission=submissions()[-1]
+  expected=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=')
+  check('Agent sends one Room image with the correct bytes and receives confirmation from the outgoing WeCom database row',
+        len(submissions())==before+1 and submission['searchName']=='小虾新备注' and submission['sha256']==hashlib.sha256(expected).hexdigest()
+        and receipt['result']['confirmation']=='client_database'
+        and any(row.get('self') and row['msgid']==receipt['result']['messageId'] for row in contexts())
+        and Path(submission['imagePath']).resolve()==(home/'rooms'/room_id/'回复.png').resolve()
+        and Path(submission['imagePath']).read_bytes()==expected)
+  (root/'skip-image-echo').touch()
+  before=len(submissions());mark=len(trace())
+  unconfirmed=insert('发一张图');wait(lambda:completed(unconfirmed),'image without a database echo')
+  failed_receipt=next(r['result'] for r in trace()[mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_send')
+  check('An image without an outgoing platform row remains unknown and is never resent by the plugin',
+        failed_receipt['status']=='unknown' and len(submissions())==before+1)
+  gif_bytes=base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')
+  gif_hash=hashlib.md5(gif_bytes).hexdigest()
+  cached_gif=root/'image-cache'/time.strftime('%Y-%m')/(gif_hash+'_HD')/'group-animation'
+  cached_gif.parent.mkdir(parents=True)
+  cached_gif.write_bytes(gif_bytes)
+  gif_id=insert(fixture.media_envelope(1,gif_hash),typ=14)
+  wait(lambda:any(m.get('local_id')==gif_id for m in contexts()),'GIF in Room history')
+  question=insert('看企微 GIF')
+  wait(lambda:completed(question) and echoed('已收到 GIF 原件'),'Agent reads GIF and replies')
+  gif_result=next(r['result'] for r in trace() if r.get('kind')=='mcp_result' and r['name']=='messages_get_media')
+  check('Agent reads a WeCom GIF through MCP and explicitly replies through the channel',
+        gif_result['filename']=='group-animation.gif' and 'frames' not in gif_result
+        and (home/'rooms'/room_id/gif_result['path']).read_bytes()==gif_bytes)
   assert not errors,errors
   report['tasks']=len(tasks());report['automaticReplies']=len(submissions());report['passed']=True
  finally:

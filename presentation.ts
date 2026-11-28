@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Database } from "bun:sqlite";
+import { directRoomPeer, isGroupRoom } from "./content";
+import { colleagueRemarkSQL, externalRemarkSQL } from "./room-remarks";
 import { openDatabase } from "./sqlite";
 import type { LocalConfig } from "./source";
 
@@ -40,8 +42,8 @@ export class PresentationReader {
       if (!users || !sessions) return this.cached;
       const person = (id: string): Person => {
         const user = rows(users, "SELECT name,english_name,avator_url FROM user_table WHERE id=?", id)[0];
-        const colleague = rows(remarks, "SELECT remark_name FROM colleague_remark_table WHERE user_id=?", id)[0];
-        const external = rows(users, "SELECT remarks,real_remarks FROM external_user_relation_v3 WHERE user_id=?", id)[0];
+        const colleague = rows(remarks, colleagueRemarkSQL, id)[0];
+        const external = rows(users, externalRemarkSQL, id)[0];
         const robot = user ? undefined : rows(users, "SELECT name,head_url FROM room_robot WHERE robotid=?", id)[0];
         return { name: text(colleague?.remark_name) || text(external?.real_remarks) || text(external?.remarks) || text(user?.name) || text(user?.english_name) || text(robot?.name), avatar: avatar(user?.avator_url || robot?.head_url) };
       };
@@ -50,8 +52,7 @@ export class PresentationReader {
         if (typeof item.id !== "string" || !item.id || Buffer.byteLength(item.id) > 256 || /[\x00\r\n]/.test(item.id)) continue;
         const roomid = item.id;
         const session = rows(sessions, "SELECT name,personal_room_avatar_url FROM conversation_table WHERE id=?", roomid)[0];
-        const direct = /^S:(\d+)_(\d+)$/.exec(roomid);
-        const peer = direct?.slice(1).find(id => id !== this.config.accountId);
+        const peer = directRoomPeer(roomid, this.config.accountId);
         const members: Record<string, Person> = {};
         const ids = new Set<string>([this.config.accountId, ...(peer ? [peer] : [])]);
         for (const row of rows(messages, "SELECT sender_id FROM message_table WHERE conversation_id=? AND sender_id>0 GROUP BY sender_id ORDER BY MAX(message_id) DESC LIMIT 64", roomid)) ids.add(String(row.sender_id));
@@ -63,7 +64,7 @@ export class PresentationReader {
           members[id] = { ...value, name: text(override?.nickname) || text(nickname?.nick_name) || value.name };
         }
         while (Buffer.byteLength(JSON.stringify(members)) > 200 * 1024) delete members[Object.keys(members).at(-1)!];
-        const group = roomid.startsWith("R:");
+        const group = isGroupRoom(roomid);
         const fallback = Object.entries(members).filter(([id,p]) => id !== this.config.accountId && p.name).slice(0,3).map(([,p]) => p.name).join("、");
         result.push({ roomid, name: (peer ? members[peer]?.name : text(session?.name)) || text(session?.name) || (group ? fallback : ""), avatar: avatar(session?.personal_room_avatar_url) || (peer ? members[peer]?.avatar : "") || "", kind: peer ? "direct" : group ? "group" : "system", members });
       }

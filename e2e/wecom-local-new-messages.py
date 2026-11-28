@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 import time
 
+import presentation_fixture
+
 spec = importlib.util.spec_from_file_location('wecom_fixture', Path(__file__).with_name('wecom-local.py'))
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
@@ -28,6 +30,7 @@ def main():
     target.mkdir()
     binary = Path(args.binary).resolve()
     account = '9007199254740995'
+    room = 'S:' + account + '_9007199254740997'
     identity = hashlib.sha256((account + '\0' + str(target)).encode()).hexdigest()
     cursor_file = home / 'state/wecom-local' / hashlib.sha256(b'wecom-local').hexdigest() / ('cursor-' + identity + '.json')
     report = {'passed': False, 'checks': [], 'binarySHA256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'command': ['python3', __file__, '--binary', str(binary), '--output', str(root)]}
@@ -40,6 +43,7 @@ def main():
         port = listener.getsockname()[1]
     fixture.write_config(home, port, target, account=account)
     fixture.write_credentials(home)
+    presentation_fixture.write(root, target, {room:'测试联系人'}, colleague_remarks={9007199254740997:'ai.测试联系人'}, employees=(9007199254740997,))
 
     def insert(number, room, text, kind=2):
         db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (number, number, number, 123, room, kind, 1, 0, fixture.proto(text)))
@@ -74,7 +78,7 @@ def main():
         process = None
 
     try:
-        insert(1, 'old-room', '历史消息不导入')
+        insert(1, room, '历史消息不导入')
         insert(2, '', '无会话的历史记录', 675)
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         fixture.publish(db_path, target)
@@ -83,13 +87,13 @@ def main():
         time.sleep(1.2)
         assert messages() == []
         report['checks'].append('First open saves latest cursor and anchor; historical messages and conversationless type 675 records do not enter Rooms or block polling')
-        insert(3, 'new-room', '运行中的新消息')
+        insert(3, room, '运行中的新消息')
         fixture.publish(db_path, target)
         wait(lambda: position() == '3')
         assert len(messages()) == 1 and messages()[0]['text']['content'] == '运行中的新消息'
         report['checks'].append('Real encrypted WAL new message reaches Room and advances cursor after persistence')
         stop()
-        insert(4, 'new-room', '停用期间的新消息')
+        insert(4, room, '停用期间的新消息')
         fixture.publish(db_path, target)
         start()
         wait(lambda: position() == '4')

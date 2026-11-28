@@ -5,20 +5,22 @@ import { Database } from "bun:sqlite";
 import { openDatabase } from "./sqlite";
 import { PresentationReader } from "./presentation";
 const maxImage = 128 << 20;
-import {
-  bodyFields,
-  classify,
-  extractText,
-  textSegments,
-  conversationType,
-} from "./content";
+const mediaTypes = new Set(["image", "voice", "file", "video", "emotion"]);
+import { conversationType, messageBody, replyClientID } from "./content";
+import { imageMediaID } from "./image-cache";
 
 export type LocalConfig = {
   accountId: string;
   dataDir: string;
   key: string;
 };
-export type Position = { position: string; anchor: string };
+export type Position = { position: string };
+type Message = {
+  roomid: string;
+  from: string;
+  self: boolean;
+  sender_kind?: "room";
+} & Record<string, unknown>;
 type Row = {
   message_id: bigint;
   server_id: bigint | null;
@@ -29,6 +31,7 @@ type Row = {
   send_time: bigint;
   flag: bigint;
   content: Uint8Array;
+  extra_content: Uint8Array | null;
 };
 export const digest = (value: string | Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
@@ -56,26 +59,14 @@ export function validateConfig(config: LocalConfig) {
     if (!file || !path.isAbsolute(file) || /[\r\n\0]/.test(file))
       throw Error("ABSOLUTE_LOCAL_PATH_REQUIRED");
 }
-const fingerprint = (row: Row) =>
-  digest(
-    `${row.message_id}\0${row.server_id}\0${row.conversation_id}\0${row.sender_id}\0${row.send_time}\0${row.content_type}\0${row.flag}\0${digest(row.content)}`,
-  );
 export class Source {
   private db?: Database;
   private previous = "";
-  private metadataAfter = 0n;
+  private hasReplyColumns = false;
   private presentation: PresentationReader;
   constructor(readonly config: LocalConfig) {
     validateConfig(config);
     this.presentation = new PresentationReader(config);
-  }
-  useMessageMetadataAfter(position: string) {
-    if (
-      !/^(0|[1-9][0-9]*)$/.test(position) ||
-      BigInt(position) > 9223372036854775807n
-    )
-      throw Error("INVALID_MESSAGE_FORMAT_POSITION");
-    this.metadataAfter = BigInt(position);
   }
   close() {
     this.db?.close();
@@ -106,6 +97,9 @@ export class Source {
           "SELECT message_id,server_id,sequence,sender_id,conversation_id,content_type,send_time,flag,content FROM message_table LIMIT 0",
         )
         .all();
+      const replyColumns = next.query<{ name: string }, []>(
+        "SELECT name FROM pragma_table_info('message_table') WHERE name IN ('client_id','extra_content')",
+      ).all();
       const after = stamp(files);
       if (
         before.some(
@@ -117,6 +111,7 @@ export class Source {
         throw Error("SOURCE_CHANGED_DURING_SNAPSHOT");
       next.exec("ROLLBACK");
       reading = false;
+      this.hasReplyColumns = replyColumns.length === 2;
       this.db = next;
       next = undefined;
       this.previous = JSON.stringify(after);
@@ -135,45 +130,39 @@ export class Source {
     this.db!.exec("BEGIN");
     try {
       const position = BigInt(cursor.position);
-      const highest = (
-        this.db!.query(
-          "SELECT COALESCE(MAX(message_id),0) AS id FROM message_table",
-        ).get() as { id: bigint }
-      ).id;
-      if (highest < position) throw Error("DATABASE_RESET_CURSOR_REJECTED");
-      if (position > 0n) {
-        const row = this.db!.query(
-          "SELECT * FROM message_table WHERE message_id=?",
-        ).get(position) as Row | null;
-        if (!row || fingerprint(row) !== cursor.anchor)
-          throw Error("DATABASE_IDENTITY_CHANGED_CURSOR_REJECTED");
-      }
+      const extra = this.hasReplyColumns ? "CAST(extra_content AS BLOB)" : "NULL";
       const rows = this.db!.query(
-        "SELECT message_id,server_id,sequence,sender_id,conversation_id,content_type,send_time,flag,content FROM message_table WHERE message_id>? ORDER BY message_id LIMIT 500",
+        `SELECT message_id,server_id,sequence,sender_id,conversation_id,content_type,send_time,flag,content,${extra} AS extra_content FROM message_table WHERE message_id>? ORDER BY message_id LIMIT 500`,
       ).iterate(position) as Iterable<Row>;
-      const result: { message: Record<string, unknown>; cursor: Position }[] =
-        [];
+      const result: { message?: Message; cursor: Position }[] = [];
       let bytes = 0;
       for (const row of rows) {
-        if (
-          !row.conversation_id ||
-          row.message_id <= position ||
-          row.content.length > 8 << 20
-        )
-          throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
-        bytes += row.content.length;
+        if (row.message_id <= position) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
+        const next = { position: String(row.message_id) };
+        if (!row.conversation_id) {
+          result.push({ cursor: next });
+          continue;
+        }
+        if (row.content.length > 8 << 20) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
+        const extraSize = row.extra_content?.byteLength ?? 0;
+        if (extraSize > 8 << 20) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
+        bytes += row.content.length + extraSize;
         if (bytes > 32 << 20) break;
-        const type = classify(Number(row.content_type)),
-          own = String(row.sender_id ?? 0n) === this.config.accountId;
+        const own = String(row.sender_id ?? 0n) === this.config.accountId;
+        const contentType = Number(row.content_type);
         const millis = Number(row.send_time * 1000n);
         if (!Number.isSafeInteger(millis))
           throw Error("INVALID_MESSAGE_TIMESTAMP");
-        const body = Buffer.from(row.content);
-        const metadata = row.message_id > this.metadataAfter;
-        const segments =
-          metadata && type === "text" ? textSegments(body) : undefined;
-        const message = {
+        const { type, text, fields, segments } = messageBody(contentType, Buffer.from(row.content));
+        const clientID = type === "text" && row.extra_content?.length ? replyClientID(row.extra_content) : undefined;
+        const replyTo = clientID ? this.parentMessageID(row, clientID) : undefined;
+        const image = fields.image as { md5sum?: string } | undefined;
+        const mediaID = type === "image" && image?.md5sum ? imageMediaID(millis, image.md5sum) : undefined;
+        const file = fields.file as { md5sum?: string } | undefined;
+        const fileMediaID = type === "file" && file?.md5sum ? imageMediaID(millis, file.md5sum) : undefined;
+        const message: Message = {
           msgid: `wecom-local:${row.message_id}`,
+          ...(replyTo && { reply_to: replyTo }),
           action: "send",
           from: own
             ? this.config.accountId
@@ -184,42 +173,47 @@ export class Source {
           roomid: row.conversation_id,
           msgtime: millis,
           msgtype: type,
-          text: { content: segments?.text ?? extractText(body) },
-          ...bodyFields(type, body),
+          ...(type === "text" ? { text: { content: text ?? "" } } : {}),
+          ...fields,
+          ...(mediaID ? { image: { ...image, media_id: mediaID } } : {}),
+          ...(fileMediaID ? { file: { ...file, media_id: fileMediaID } } : {}),
           local_id: String(row.message_id),
           server_id: String(row.server_id ?? 0n),
           sequence: String(row.sequence ?? 0n),
-          content_type: Number(row.content_type),
+          content_type: contentType,
           flag: Number(row.flag),
           self: own,
-          room_type: metadata
-            ? conversationType(row.conversation_id, this.config.accountId)
-            : "unknown",
-          ...(metadata && type === "text"
+          room_type: conversationType(
+            row.conversation_id,
+            this.config.accountId,
+          ),
+          ...(type === "text"
             ? {
                 mention_status: segments ? "parsed" : "unknown",
                 ...(segments?.mentionIds.length
                   ? { mention_ids: segments.mentionIds }
                   : {}),
-                ...(segments?.mentionAll ? { mention_all: true } : {}),
               }
             : {}),
           ...(!row.sender_id ? { sender_kind: "room" } : {}),
-          ...(type !== "text" ? { media_status: "metadata_only" } : {}),
-          raw_content: body.toString("base64"),
+          ...(mediaTypes.has(type) ? { media_status: "metadata_only" } : {}),
         };
         result.push({
           message,
-          cursor: {
-            position: String(row.message_id),
-            anchor: fingerprint(row),
-          },
+          cursor: next,
         });
       }
       return result;
     } finally {
       this.db!.exec("ROLLBACK");
     }
+  }
+
+  private parentMessageID(row: Row, clientID: string): string | undefined {
+    const parents = this.db!.query<{ message_id: bigint }, [string, string, bigint]>(
+      "SELECT message_id FROM message_table WHERE conversation_id=? AND client_id=? AND message_id>0 AND message_id<? LIMIT 2",
+    ).all(row.conversation_id, clientID, row.message_id);
+    if (parents.length === 1) return `wecom-local:${parents[0].message_id}`;
   }
 
   presentations() {
@@ -232,13 +226,18 @@ export class Source {
   }
 
   latestCursor(): Position {
+    return { position: this.latestPosition() };
+  }
+
+  confirmedImage(roomID: string, after: Position) {
     this.refresh();
-    const row = this.db!.query(
-      "SELECT * FROM message_table ORDER BY message_id DESC LIMIT 1",
-    ).get() as Row | null;
-    return row
-      ? { position: String(row.message_id), anchor: fingerprint(row) }
-      : { position: "0", anchor: "" };
+    const rows = this.db!.query(
+      "SELECT message_id,content_type,content FROM message_table WHERE message_id>? AND conversation_id=? AND sender_id=? AND server_id<>0 ORDER BY message_id",
+    ).iterate(BigInt(after.position), roomID, BigInt(this.config.accountId)) as Iterable<Pick<Row, "message_id" | "content_type" | "content">>;
+    for (const row of rows) {
+      if (messageBody(Number(row.content_type), Buffer.from(row.content)).type === "image")
+        return `wecom-local:${row.message_id}`;
+    }
   }
 
   latestPosition(): string {

@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
+import { transferMedia } from "./media";
 
-export function classify(type: number): string {
+function classify(type: number): string {
   if ([0, 2, 6, 1001, 1002, 1003, 1006].includes(type)) return "text";
   if ([29, 4].includes(type)) return "image";
   if (type === 14) return "voice";
@@ -9,12 +10,6 @@ export function classify(type: number): string {
   if (type === 1073) return "meeting";
   if ([38, 501, 503, 1011].includes(type)) return "system";
   if ([1018, 1022, 1051, 1052].includes(type)) return "event";
-  if (
-    [
-      10, 20, 105, 123, 145, 221, 516, 561, 565, 570, 573, 579, 580, 581, 582,
-    ].includes(type)
-  )
-    return "card";
   if ([13, 78, 101, 102, 539, 588, 597].includes(type)) return "mixed";
   return "unknown";
 }
@@ -52,7 +47,7 @@ function varint(data: Buffer, offset: number): [bigint, number] {
 }
 
 type ProtoField = { number: number; value?: bigint; data?: Buffer };
-function protobuf(data: Buffer): ProtoField[] | undefined {
+function protobuf(data: Buffer, maxFieldNumber = 1024): ProtoField[] | undefined {
   const result: ProtoField[] = [];
   let offset = 0;
   try {
@@ -61,7 +56,7 @@ function protobuf(data: Buffer): ProtoField[] | undefined {
       let tag: bigint;
       [tag, offset] = varint(data, offset);
       const number = Number(tag >> 3n);
-      if (number < 1 || number > 1024) return;
+      if (number < 1 || number > maxFieldNumber) return;
       switch (Number(tag & 7n)) {
         case 0: {
           let value: bigint;
@@ -94,19 +89,33 @@ function protobuf(data: Buffer): ProtoField[] | undefined {
   }
 }
 
+export function replyClientID(extra: Uint8Array): string | undefined {
+  const refs = protobuf(Buffer.from(extra), 0x1fffffff)?.filter(field => field.number === 1002);
+  if (refs?.length !== 1 || !refs[0].data) return;
+  const ids = protobuf(refs[0].data, 0x1fffffff)?.filter(field => field.number === 2);
+  if (ids?.length !== 1) return;
+  const id = ids[0].data;
+  if (id?.length && isUtf8(id) && !id.includes(0)) return id.toString();
+}
+
+export function nativeUserID(data: Uint8Array | null | undefined): string {
+  if (!data?.length) return "";
+  const value = protobuf(Buffer.from(data))?.find(field => field.number === 32 && field.data?.length)?.data;
+  return value && isUtf8(value) ? value.toString().trim() : "";
+}
+
 export function textSegments(data: Buffer):
   | {
       text: string;
       mentionIds: string[];
-      mentionAll: boolean;
     }
   | undefined {
   const root = protobuf(data);
   if (!root?.length || root.some((field) => field.number !== 1 || !field.data))
     return;
   const text: string[] = [];
+  const fallbackMentions: string[] = [];
   const ids = new Set<string>();
-  let mentionAll = false;
   for (const field of root) {
     const segment = protobuf(field.data!);
     if (!segment || segment.length !== 2) return;
@@ -115,7 +124,7 @@ export function textSegments(data: Buffer):
     if (!payload) return;
     const values = protobuf(payload);
     if (!values) return;
-    if (kind === 0n) {
+    if (kind === 0n || kind === 3n) {
       if (
         values.length !== 1 ||
         values[0].number !== 1 ||
@@ -124,7 +133,7 @@ export function textSegments(data: Buffer):
       )
         return;
       text.push(values[0].data.toString());
-    } else if (kind === 5n) {
+    } else if (kind === 5n || kind === 10n) {
       const id = values.find((entry) => entry.number === 1)?.value;
       const label = values.find((entry) => entry.number === 2)?.data;
       if (
@@ -133,21 +142,35 @@ export function textSegments(data: Buffer):
         (label && !isUtf8(label))
       )
         return;
-      if (id === 0n) mentionAll = true;
-      else ids.add(String(id));
-      text.push(
-        "@" + (label?.toString() || (id === 0n ? "所有人" : String(id))),
-      );
+      if (id !== 0n) ids.add(String(id));
+      const display =
+        "@" + (label?.toString() || (id === 0n ? "所有人" : String(id)));
+      if (kind === 5n) text.push(display);
+      else fallbackMentions.push(display);
     } else return;
   }
-  return { text: sanitize(text.join("")), mentionIds: [...ids], mentionAll };
+  const combined = sanitize(text.join(""));
+  return {
+    text: combined || sanitize(fallbackMentions.join(" ")),
+    mentionIds: [...ids],
+  };
+}
+
+export function directRoomPeer(room: string, account: string) {
+  const direct = /^S:(\d+)_(\d+)$/.exec(room);
+  if (direct?.[1] === account && direct[2] !== account) return direct[2];
+  if (direct?.[2] === account && direct[1] !== account) return direct[1];
 }
 
 export function conversationType(room: string, account: string): string {
-  if (/^R:\d+$/.test(room)) return "group";
+  if (isGroupRoom(room)) return "group";
   const direct = /^S:(\d+)_(\d+)$/.exec(room);
   if (direct && direct.slice(1).includes(account)) return "direct";
   return "unknown";
+}
+
+export function isGroupRoom(room: string) {
+  return /^R:\d+$/.test(room);
 }
 export function extractText(data: Buffer): string {
   if (data[0] === 60) {
@@ -269,7 +292,177 @@ export function extractText(data: Buffer): string {
   return best;
 }
 
-export function bodyFields(
+const fileMessageTypes = new Set([8, 15, 20, 49, 102, 221, 651, 654]);
+const linkMessageTypes = new Set([13, 78, 141, 146]);
+const mailCardExtension = 1003;
+const maxWireFieldNumber = 0x1fffffff;
+
+function stringField(fields: ProtoField[], number: number): string {
+  const bytes = fields.find(field => field.number === number && field.data)?.data;
+  if (!bytes || !isUtf8(bytes)) return "";
+  const value = bytes.toString();
+  return /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) ? "" : value.trim();
+}
+
+function cardURL(value: string): URL | null {
+  const url = URL.parse(value);
+  if (!url?.hostname || url.username || url.password || /\s/.test(value)) return null;
+  return ["https:", "http:", "wxwork:"].includes(url.protocol) ? url : null;
+}
+
+function isSharedMailURL(value: string): boolean {
+  const url = cardURL(value);
+  if (!url) return false;
+  const readMail = (target: URL | null) => target?.protocol === "https:" &&
+    target.hostname === "exmail.qq.com" && target.pathname === "/cgi-bin/readmail" &&
+    !!target.searchParams.get("mailcode");
+  if (readMail(url)) return true;
+  for (const parameter of url.searchParams.values()) {
+    const target = cardURL(parameter);
+    if (readMail(target) && target?.searchParams.get("t") === "wxwork_normal_sharemail") return true;
+  }
+  return false;
+}
+
+function forwardedMail(contentType: number, content: Buffer) {
+  const file = fileMessageTypes.has(contentType);
+  if (!file && !linkMessageTypes.has(contentType)) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields) return;
+  if (!file) {
+    const url = stringField(fields, 1);
+    if (!isSharedMailURL(url)) return;
+    return { title: stringField(fields, 3), description: stringField(fields, 4), link_url: url };
+  }
+  const extension = fields.find(field => field.number === mailCardExtension && field.data)?.data;
+  const mail = extension && protobuf(extension, maxWireFieldNumber);
+  if (!mail) return;
+  const url = stringField(mail, 9);
+  return {
+    title: stringField(mail, 1) || stringField(mail, 10),
+    description: stringField(mail, 4) || stringField(mail, 11),
+    link_url: cardURL(url) ? url : "",
+  };
+}
+
+function xmlLink(content: Buffer) {
+  if (content[0] !== 60) return;
+  const xml = content.toString();
+  if (!/<appmsg[\s>]/.test(xml)) return;
+  const linkURL = xmlElement(xml, "url").trim();
+  const title = xmlElement(xml, "title").trim();
+  const description = xmlElement(xml, "des").trim();
+  const imageURL = xmlElement(xml, "thumburl").trim();
+  if (!linkURL && !imageURL) return;
+  return {
+    type: "link",
+    fields: { link: { title, description, link_url: linkURL, image_url: imageURL } },
+  };
+}
+
+function sharedCard(content: Buffer) {
+  const fields = protobuf(content, 0x1fffffff);
+  if (!fields) return;
+  const one = (fields: ProtoField[], number: number) => {
+    const matches = fields.filter(field => field.number === number);
+    return matches.length === 1 ? matches[0].data : undefined;
+  };
+  const text = (bytes?: Buffer) => {
+    if (!bytes || !isUtf8(bytes)) return "";
+    const value = bytes.toString();
+    return /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) ? "" : value.trim();
+  };
+  const http = (value: string) => {
+    if (!/^https?:\/\//i.test(value) || /[\s\\]/.test(value)) return;
+    const url = URL.parse(value);
+    return url?.hostname && !url.username && !url.password ? url : undefined;
+  };
+  const raw = text(one(fields, 1));
+  const target = http(raw);
+  const preview = one(fields, 7);
+  const metadata = preview && protobuf(preview, 0x1fffffff);
+  const cover = metadata ? text(one(metadata, 1)) : "";
+  const imageTarget = target && (
+    /(^|\.)qpic\.cn$/i.test(target.hostname) ||
+    /\.(png|jpe?g|gif|webp|avif)$/i.test(target.pathname)
+  );
+  const imageURL = http(cover) ? cover : imageTarget ? raw : "";
+  const isArticle = target?.hostname === "mp.weixin.qq.com" && /^\/s(?:\/|$)/.test(target.pathname);
+  if (!isArticle && !imageURL) return;
+  const linkURL = target && !imageTarget && raw !== imageURL ? raw : "";
+  const title = text(one(fields, 3));
+  const description = text(one(fields, 4));
+  return {
+    type: "link",
+    fields: { link: { title, description, link_url: linkURL, image_url: imageURL } },
+    segments: undefined,
+  };
+}
+
+export function messageBody(contentType: number, content: Buffer): {
+  type: string;
+  text?: string;
+  fields: Record<string, unknown>;
+  segments?: ReturnType<typeof textSegments>;
+} {
+  const mail = forwardedMail(contentType, content);
+  if (mail) {
+    return {
+      type: "link",
+      fields: { link: { ...mail, image_url: "" } },
+    };
+  }
+  if (contentType === 13) {
+    const card = sharedCard(content);
+    if (card) return card;
+  }
+  const type = classify(contentType);
+  if (type === "unknown") {
+    const link = xmlLink(content);
+    if (link) return link;
+  }
+  if (type === "text") {
+    const segments = textSegments(content);
+    return { type, text: segments?.text ?? extractText(content), fields: {}, segments };
+  }
+  if (contentType === 14 || contentType === 16) {
+    const media = transferMedia(contentType, extractText(content));
+    if (media) {
+      const fields = media.type === "image"
+        ? { image: { md5sum: media.md5sum, filesize: 0 } }
+        : { voice: { md5sum: media.md5sum } };
+      return { type: media.type, fields };
+    }
+  }
+  return { type, fields: bodyFields(type, content) };
+}
+
+function fileExtension(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  if (dot <= 0 || dot === filename.length - 1) return "";
+  const ext = filename.slice(dot + 1).toLowerCase();
+  return /^[a-z0-9]{1,16}$/.test(ext) ? ext : "";
+}
+
+function protobufFile(content: Buffer) {
+  if (!content.length || content[0] === 60) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  const filename = stringField(fields, 2);
+  const rawSize = fields.find(field => field.number === 4 && field.value !== undefined)?.value;
+  const filesize = rawSize !== undefined && rawSize >= 0n && rawSize <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rawSize) : 0;
+  const rawMD5 = stringField(fields, 10).toLowerCase();
+  const md5sum = /^[a-f0-9]{32}$/.test(rawMD5) ? rawMD5 : "";
+  if (!filename && !md5sum && !filesize) return;
+  return {
+    filename,
+    fileext: fileExtension(filename),
+    md5sum,
+    filesize,
+  };
+}
+
+function bodyFields(
   type: string,
   content: Buffer,
 ): Record<string, unknown> {
@@ -285,23 +478,19 @@ export function bodyFields(
       return { image: { md5sum: attr("md5"), filesize: size() } };
     case "voice":
       return { voice: {} };
-    case "file":
+    case "file": {
+      const parsed = protobufFile(content);
+      if (parsed) return { file: parsed };
+      const filename = attr("filename") || xmlElement(text, "title");
       return {
         file: {
-          filename: attr("filename") || xmlElement(text, "title"),
+          filename,
+          fileext: fileExtension(filename),
           md5sum: attr("md5"),
           filesize: size(),
         },
       };
-    case "card":
-      return {
-        link: {
-          title: xmlElement(text, "title") || extractText(content),
-          description: xmlElement(text, "des"),
-          link_url: xmlElement(text, "url"),
-          image_url: xmlElement(text, "thumburl"),
-        },
-      };
+    }
     default:
       return {};
   }

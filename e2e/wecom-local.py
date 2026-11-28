@@ -1,5 +1,7 @@
 import argparse
+import runpy
 import base64
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import hashlib
 import json
 import os
@@ -57,6 +59,22 @@ def proto(text):
     return b'\x0a' + size + body
 
 
+def media_envelope(kind, digest):
+    def tlv(tag, value):
+        return bytes((tag, len(value))) + value
+
+    def integer(value):
+        return tlv(2, bytes((value,)))
+
+    descriptor = (
+        integer(0) + integer(1) + integer(2) + integer(3) + integer(4)
+        + tlv(4, b'927c0dc6-9231-4c63-adfd-1cb72e197425')
+        + integer(0) + tlv(2, b'\x00\x80') + tlv(4, bytes.fromhex(digest))
+        + integer(kind) + integer(0)
+    )
+    return tlv(48, integer(2) + tlv(4, tlv(48, descriptor)) + tlv(4, b'')).hex()
+
+
 def encrypt_page(data, number):
     key = hashlib.md5(KEY + struct.pack('<I', number) + b'sAlT').hexdigest()
     z, words = number + 1, []
@@ -108,7 +126,8 @@ def publish(db, target):
 
 def fixture_env(root, target, account='9007199254740995'):
     script = root / 'profile-fixture.ts'
-    script.write_text('const profile='+json.dumps({'accountId':account,'dataDir':str(target),'key':BASE64_KEY})+'; console.log(JSON.stringify(profile));')
+    script.write_text('const profile='+json.dumps({'accountId':account,'dataDir':str(target),'key':BASE64_KEY,
+                                                   'imageCacheDirectory':str(root/'image-cache')})+'; console.log(JSON.stringify(profile));')
     return {'AICAT_E2E_WECOM_INITIALIZER':str(script),'AICAT_E2E_BACKGROUND':'1'}
 
 
@@ -164,7 +183,7 @@ def runtime_events(log, message):
 def runtime_tasks(log):
     result={}
     for fields in runtime_events(log,'message task '):
-        result[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'msgid':fields['message'],'local_id':fields['localID'],'roomid':fields['room']},'triggerReason':fields['reason']}
+        result[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'msgid':fields['message'],'local_id':fields['localID'],'roomid':fields['room']}}
     return list(result.values())
 
 
@@ -186,11 +205,14 @@ def mcp_call(home, port, name, arguments, token=None):
     return result.get('structuredContent') or json.loads(result['content'][0]['text'])
 
 
-def legacy_cursor(home, target, account='9007199254740995'):
+def seed_cursor(home, target, account='9007199254740995', position='0', baseline=None):
     identity=hashlib.sha256((account+'\0'+str(target)).encode()).hexdigest()
-    state=home/'state/wecom-local'
-    state.mkdir(parents=True,exist_ok=True)
-    (state/('cursor-'+identity+'.json')).write_text(json.dumps({'version':1,'identity':identity,'position':'0','anchor':''}))
+    slot=home/'state/wecom-local'/hashlib.sha256(b'wecom-local').hexdigest()
+    slot.mkdir(parents=True,exist_ok=True)
+    (slot/('cursor-'+identity+'.json')).write_text(json.dumps({'version':2,'identity':identity,'position':str(position)}))
+    if baseline is not None:
+        source='aicat-channel://wecom-local/'+identity
+        (slot/('automation-'+hashlib.sha256(source.encode()).hexdigest()+'.json')).write_text(json.dumps({'version':2,'position':str(baseline)}))
 
 
 def main():
@@ -211,11 +233,25 @@ def main():
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
     account = '9007199254740995'
+    direct_room = 'S:' + account + '_9007199254740997'
+    other_room = 'S:' + account + '_9007199254740998'
     source = 'aicat-channel://wecom-local/' + hashlib.sha256((account + '\0' + str(target)).encode()).hexdigest()
     room_dir = lambda room: home / 'rooms' / hashlib.sha256(('wecom-local\0' + source + '\0' + room).encode()).hexdigest()
     (root / 'fixture-key.json').write_text(json.dumps({'key': BASE64_KEY,'accountId':account}))
     key_file = home / 'credentials/wecom-local.json'
     key_file.parent.mkdir(mode=0o700)
+    open_requests = root / 'open-requests.jsonl'
+    desktop_script = root / 'fake-desktop'
+    desktop_script.write_text(
+        '#!/usr/bin/python3\n'
+        'import json, sys\n'
+        'request = json.load(sys.stdin)\n'
+        'assert set(request) == {"searchName"}\n'
+        f'with open({str(open_requests)!r}, "a") as log:\n'
+        '    log.write(json.dumps(request) + "\\n")\n'
+        'print("opened")\n'
+    )
+    desktop_script.chmod(0o700)
 
     def save_keys(value=BASE64_KEY):
         write_credentials(home, value)
@@ -257,7 +293,7 @@ def main():
         nonlocal process, run
         run += 1
         with (root / ('serve-' + str(run) + '.log')).open('w') as log:
-            process = subprocess.Popen([str(binary), 'serve', '--home', str(home)], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, **fixture_env(root,target,account)})
+            process = subprocess.Popen([str(binary), 'serve', '--home', str(home)], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, **fixture_env(root,target,account), 'AICAT_E2E_WECOM_SEND_SCRIPT': str(desktop_script)})
         wait(lambda: 'aicat ready at' in (root / ('serve-' + str(run) + '.log')).read_text(), 'application ready')
 
     def stop(crash=False):
@@ -277,17 +313,22 @@ def main():
         db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (id, 9007199254740999, id, int(account) if flag & 2 else 9007199254740997, room, typ, timestamp, flag, proto(text)))
         db.commit()
 
+    def write_contacts(sender_remark):
+        presentation_fixture.write(root, target, {other_room:'项目协作', direct_room:'小虾'},
+            colleague_remarks={9007199254740997:sender_remark,9007199254740998:'ai.项目协作'},
+            extra_names={9007199254740998:'项目协作'}, employees=(9007199254740997,9007199254740998))
+
     try:
         db_path = root / 'plain-fixture.db'
         db = sqlite3.connect(db_path)
         db.executescript('PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE message_table(message_id INTEGER PRIMARY KEY,server_id INTEGER,sequence INTEGER,sender_id INTEGER,conversation_id TEXT,content_type INTEGER,send_time INTEGER,flag INTEGER,content BLOB);')
-        insert(1, 'group-fixture', '群内不带提及的历史消息')
+        insert(1, other_room, '历史会话消息')
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        insert(2, 'private-fixture', '私聊消息')
-        insert(3, 'group-fixture', '自己发出的消息', flag=2)
-        insert(4, 'group-fixture', '图片元数据', typ=29)
+        insert(2, direct_room, '私聊消息')
+        insert(3, other_room, '自己发出的消息', flag=2)
+        insert(4, other_room, '图片元数据', typ=29)
         publish(db_path, target)
-        presentation_fixture.write(root, target, {'group-fixture':'项目协作群', 'private-fixture':'小虾'})
+        write_contacts('ai.小虾')
         save_keys()
         config(False, target)
         start()
@@ -295,43 +336,57 @@ def main():
         check('disabled extension does not open local host or create Rooms', process.poll() is None and not (home / 'state/wecom-local').exists() and not (home / 'rooms').exists())
         stop()
         config()
-        legacy_cursor(home,target,account)
-        broken_context = room_dir('group-fixture') / 'context/messages.log'
+        stale_parent = home / 'state/wecom-local/cursor-stale.json'
+        stale_parent.parent.mkdir(parents=True, exist_ok=True)
+        stale_parent.write_text('{"version":1}')
+        seed_cursor(home,target,account)
+        broken_context = room_dir(other_room) / 'context/messages.log'
         broken_context.mkdir(parents=True)
         start()
         wait(lambda: (home / 'state/wecom-local/host.lock').exists(), 'local reader starts')
-        time.sleep(1)
-        check('Room failure withholds acknowledgement and cursor', cursor().get('position') == '0' and not messages('group-fixture'))
+        pending_file = home / 'state/wecom-local/unconfirmed.json'
+        log = root / ('serve-' + str(run) + '.log')
+        wait(lambda: any(row.get('count') == '4' and other_room in row.get('error', '')
+                         for row in runtime_events(log, 'room publish failed')), 'Room write failure logged with message and Room')
+        check('failed publish leaves the cursor before the first row and stops the batch',
+              cursor().get('position') == '0' and not messages(other_room) and not messages(direct_room))
         stop(crash=True)
+        pending = json.loads(pending_file.read_text()) if pending_file.exists() else {}
+        check('failed publish does not persist a message for host retry',
+              all(entry['event']['type'] != 'org.aicat.message.received.v1' for entry in pending.values()))
+        write_contacts('ai.新备注')
         broken_context.rmdir()
         start()
         wait(lambda: cursor().get('position') == '4', 'recovery completes initial import')
-        check('reader resumes after Room storage repair', len(events('group-fixture')) == 3 and len(messages('group-fixture')) == 3)
-        check('WAL-only rows reach separate Room with exact 64-bit IDs', len(messages('private-fixture')) == 1 and messages('private-fixture')[0]['from'] == '9007199254740997' and messages('private-fixture')[0]['server_id'] == '9007199254740999')
-        check('protobuf text and raw body are preserved', messages('group-fixture')[0]['text']['content'] == '群内不带提及的历史消息' and bool(messages('group-fixture')[0]['raw_content']))
-        check('self and media metadata survive Room storage', messages('group-fixture')[1].get('self') and messages('group-fixture')[2]['msgtype'] == 'image' and messages('group-fixture')[2]['media_status'] == 'metadata_only')
+        check('reader resumes from its saved cursor after Room storage repair', len(events(other_room)) == 3 and len(messages(other_room)) == 3)
+        check('recovery submits the current contact remark', messages(other_room)[0]['sender_remark'] == 'ai.新备注' and messages(direct_room)[0]['sender_remark'] == 'ai.新备注')
+        check('WAL-only rows reach separate Room with exact 64-bit IDs', len(messages(direct_room)) == 1 and messages(direct_room)[0]['from'] == '9007199254740997' and messages(direct_room)[0]['server_id'] == '9007199254740999')
+        check('decoded text reaches Room history without the platform raw payload', messages(other_room)[0]['text']['content'] == '历史会话消息' and all('raw_content' not in row for row in messages(other_room) + messages(direct_room)))
+        check('self and media metadata survive Room storage', messages(other_room)[1].get('self') and messages(other_room)[2]['msgtype'] == 'image' and messages(other_room)[2]['media_status'] == 'metadata_only')
         before = cursor()
-        legacy = room_dir('group-fixture') / 'messages.jsonl'
-        legacy.write_text(json.dumps({'event': {'type': 'org.aicat.message.received.v1', 'data': messages('group-fixture')[0]}}) + '\n')
-        insert(5, 'group-fixture', '时间更早但本地 ID 更新的消息')
+        insert(5, other_room, '时间更早但本地 ID 更新的消息')
         publish(db_path, target)
         wait(lambda: cursor().get('position') == '5', 'incremental message')
-        check('incremental cursor uses local ID instead of message timestamp', len(messages('group-fixture')) == 4)
-        check('successful append removes the old duplicate journal and preserves message history', not legacy.exists() and messages('group-fixture')[0]['local_id'] == '1')
+        check('incremental cursor uses local ID instead of message timestamp', len(messages(other_room)) == 4)
+        check('startup removes pre-v2 state files and preserves v2 cursor progress', not stale_parent.exists() and cursor().get('version') == 2 and messages(other_room)[0]['local_id'] == '1')
         stop()
-        before_replay = len(messages('group-fixture'))
+        before_replay = len(messages(other_room))
         cursor_file = next((home / 'state/wecom-local').glob('*/cursor-*.json'))
         reset = json.loads(cursor_file.read_text())
-        reset.update(position='0', anchor='')
+        reset.update(position='4')
+        write_contacts('ai.小虾')
         cursor_file.write_text(json.dumps(reset))
         start()
         wait(lambda: cursor().get('position') == '5', 'replayed acknowledgements')
-        check('replayed delivery is acknowledged without duplicating recent Room messages', len(messages('group-fixture')) == before_replay and not list(home.glob('rooms/*/messages.jsonl')))
+        check('replayed message appends one more row with the newly submitted remark',
+              len(messages(other_room)) == before_replay + 1 and
+              [(m['local_id'], m['sender_remark']) for m in messages(other_room)[-2:]] ==
+              [('5', 'ai.新备注'), ('5', 'ai.小虾')])
         stop()
         start()
         time.sleep(2)
-        check('restart resumes cursor without replaying history', cursor().get('position') == '5' and len(events('group-fixture')) == before_replay)
-        insert(6, 'private-fixture', '轮换密钥后继续读取')
+        check('restart resumes cursor without replaying history', cursor().get('position') == '5' and len(events(other_room)) == before_replay + 1)
+        insert(6, direct_room, '轮换密钥后继续读取')
         publish(db_path, target)
         stop()
         save_keys(base64.b64encode(bytes.fromhex('ff' * 16)).decode())
@@ -342,8 +397,8 @@ def main():
         save_keys()
         start()
         wait(lambda: cursor().get('position') == '6', 'key recovery')
-        check('restoring supplied key resumes without dropping messages', len(messages('private-fixture')) == 2)
-        insert(7, 'private-fixture', 'WAL 校验恢复')
+        check('restoring supplied key resumes without dropping messages', len(messages(direct_room)) == 2)
+        insert(7, direct_room, 'WAL 校验恢复')
         publish(db_path, target)
         wal_file = target / 'message.db-wal'
         valid_wal = wal_file.read_bytes()
@@ -352,10 +407,10 @@ def main():
         check('invalid WAL header does not advance cursor', cursor().get('position') == '6')
         wal_file.write_bytes(valid_wal + b'torn-tail')
         wait(lambda: cursor().get('position') == '7', 'WAL recovery')
-        check('valid committed WAL prefix survives torn tail', len(messages('private-fixture')) == 3)
+        check('valid committed WAL prefix survives torn tail', len(messages(direct_room)) == 3)
         stop()
         save_keys('not-base64')
-        insert(8, 'private-fixture', '修复配置密钥后续读')
+        insert(8, direct_room, '修复配置密钥后续读')
         publish(db_path, target)
         start()
         time.sleep(2)
@@ -364,20 +419,178 @@ def main():
         save_keys()
         start()
         wait(lambda: cursor().get('position') == '8', 'Base64 configuration recovery')
-        db.execute('UPDATE message_table SET content=? WHERE message_id=8', (proto('数据库被替换'),))
-        db.commit()
-        insert(9, 'private-fixture', '不得在身份变化后继续')
-        publish(db_path, target)
-        time.sleep(2)
-        check('changed cursor anchor rejects replacement database', cursor().get('position') == '8' and len(messages('private-fixture')) == 4)
         db.execute('DELETE FROM message_table WHERE message_id>2')
         db.commit()
         publish(db_path, target)
         time.sleep(2)
-        check('local ID rollback rejects reset database without advancing cursor', cursor().get('position') == '8')
+        check('deleting messages below saved position does not rewind cursor', cursor().get('position') == '8')
+        fixture_image = root / 'image-fixture.png'
+        runpy.run_path(str(Path(__file__).with_name('wecom-local-image-probe.py')))['make_image'](fixture_image)
+        image_bytes = fixture_image.read_bytes()
+        image_md5 = hashlib.md5(image_bytes).hexdigest()
+        voice_md5 = hashlib.md5(b'voice fixture').hexdigest()
+        image_envelope = media_envelope(1, image_md5)
+        voice_envelope = media_envelope(5, voice_md5)
+        insert(9, other_room, image_envelope, typ=14)
+        insert(10, other_room, voice_envelope, typ=16)
+        insert(11, other_room, 'legacy voice fixture', typ=14)
+        insert(12, other_room, image_envelope, typ=16)
+        insert(13, other_room, image_envelope[:-2], typ=14)
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '13', 'media messages reach Room')
+        rows = {row['local_id']: row for row in messages(other_room)}
+        media_id = rows['9']['image']['media_id']
+        month = time.strftime('%Y-%m', time.localtime(1))
+        check('type 14 transfer image reaches Room with a month and MD5 media ID',
+              rows['9']['msgtype'] == 'image' and rows['9']['image']['md5sum'] == image_md5
+              and media_id == month + ':' + image_md5
+              and rows['9']['image']['filesize'] == 0 and 'voice' not in rows['9'])
+        check('type 16 transfer voice reaches Room with its MD5',
+              rows['10']['msgtype'] == 'voice' and rows['10']['voice']['md5sum'] == voice_md5
+              and 'image' not in rows['10'])
+        check('recognized media reaches Room as metadata without opaque transfer envelopes',
+              all(row['media_status'] == 'metadata_only' and 'text' not in row
+                  for row in (rows['9'], rows['10'])))
+        check('legacy voice, other files and malformed envelopes preserve fallback types',
+              [rows[id]['msgtype'] for id in ('11', '12', '13')] == ['voice', 'file', 'voice'])
+        image_args = {'room_id': room_dir(other_room).name, 'media_id': media_id}
+        check('image ingestion leaves the desktop alone', not open_requests.exists())
+        check('a different Room cannot request this media ID',
+              mcp_call(home, port, 'messages_get_media', {**image_args, 'room_id': room_dir(direct_room).name}).get('isError')
+              and not open_requests.exists())
+        open_request = {'searchName': 'ai.项目协作'}
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            missing = pool.submit(mcp_call, home, port, 'messages_get_media', image_args)
+            wait(lambda: lines(open_requests) == [open_request], 'first cache miss opens the Room')
+            time.sleep(3)
+            late_lookup = pool.submit(mcp_call, home, port, 'messages_get_media', image_args)
+            check('on-demand retrieval returns unavailable after the cache wait expires',
+                  missing.result() == {'status':'unavailable'} and time.monotonic() - started >= 11)
+            check('a later concurrent lookup shares the original cache deadline',
+                  late_lookup.result(timeout=2) == {'status':'unavailable'})
+        check('a cache miss opens the authorized Room once and does not send a message',
+              lines(open_requests) == [open_request])
+        original = root/'image-cache'/month/(image_md5+'_HD')
+        original.mkdir(parents=True)
+        temporary = original/'image.png.wxworkdownload'
+        temporary.write_bytes(image_bytes)
+        completed_image = original / '企微原图 01'
+        alias = original / image_md5
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = pool.submit(mcp_call, home, port, 'messages_get_media', image_args)
+            concurrent = pool.submit(mcp_call, home, port, 'messages_get_media', image_args)
+            try:
+                pending.result(timeout=8.25)
+                still_waiting = False
+            except TimeoutError:
+                still_waiting = not concurrent.done()
+            check('concurrent retrievals keep waiting while only the native temporary file exists', still_waiting)
+            temporary.rename(completed_image)
+            alias.write_bytes(image_bytes)
+            retrieved = pending.result()
+            check('concurrent requests return the same Room attachment', concurrent.result() == retrieved)
+        attempted_opens = [open_request, open_request]
+        check('a new lookup after timeout opens again and its concurrent requests share one open',
+              lines(open_requests) == attempted_opens)
+        check('MCP retrieves the completed original with its entire filename and bytes',
+              retrieved == {'status':'available','path':'attachments/'+image_md5+'/'+completed_image.name,
+                            'filename':completed_image.name}
+              and (room_dir(other_room)/retrieved['path']).read_bytes() == image_bytes)
+        completed_image.unlink()
+        alias.unlink()
+        check('re-reading reuses the Room attachment without republishing the message',
+              mcp_call(home, port, 'messages_get_media', image_args) == retrieved
+              and sum(row['local_id'] == '9' for row in messages(other_room)) == 1)
+        cached_fixture = root / 'already-cached'
+        cached_fixture.write_bytes(base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7'))
+        cached_md5 = hashlib.md5(cached_fixture.read_bytes()).hexdigest()
+        cached_original = root / 'image-cache' / month / (cached_md5 + '_HD') / cached_fixture.name
+        cached_original.parent.mkdir(parents=True)
+        cached_original.write_bytes(cached_fixture.read_bytes())
+        insert(14, other_room, media_envelope(1, cached_md5), typ=14)
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '14', 'cached image reaches Room')
+        cached_args = {**image_args, 'media_id': month + ':' + cached_md5}
+        cached_result = mcp_call(home, port, 'messages_get_media', cached_args)
+        animation_dir = room_dir(other_room)
+        check('an extensionless GIF in the WeCom cache keeps its original bytes',
+              cached_result.get('status') == 'available' and cached_result.get('filename') == 'already-cached.gif'
+              and (animation_dir / cached_result['path']).read_bytes() == cached_fixture.read_bytes()
+              and 'frames' not in cached_result
+              and lines(open_requests) == attempted_opens)
+        insert(15, direct_room, media_envelope(1, cached_md5), typ=14)
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '15', 'second Room receives image metadata')
+        cached_original.unlink()
+        message_db = target / 'message.db'
+        unavailable_db = target / 'message.db.unavailable'
+        message_db.rename(unavailable_db)
+        try:
+            lookup_args = {**cached_args, 'room_id': room_dir(direct_room).name}
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                lookup = pool.submit(mcp_call, home, port, 'messages_get_media', lookup_args)
+                try:
+                    lookup.result(timeout=1)
+                    waited_for_cache = False
+                except TimeoutError:
+                    waited_for_cache = True
+                cached_original.write_bytes(cached_fixture.read_bytes())
+                fallback_result = lookup.result()
+            check('a conversation lookup failure still waits for and retrieves the cached original',
+                  waited_for_cache and fallback_result == cached_result and lines(open_requests) == attempted_opens)
+        finally:
+            unavailable_db.rename(message_db)
+        file_bytes = b'<!doctype html><title>fixture</title><h1>hello</h1>'
+        file_md5 = hashlib.md5(file_bytes).hexdigest()
+        file_name = '复刻版.html'
+        def pb_varint(n):
+            out = bytearray()
+            while n >= 128:
+                out.append((n & 127) | 128); n >>= 7
+            out.append(n)
+            return bytes(out)
+        def pb_bytes(num, data):
+            return pb_varint(num * 8 + 2) + pb_varint(len(data)) + data
+        file_proto = (
+            pb_bytes(2, file_name.encode())
+            + pb_varint(4 * 8) + pb_varint(len(file_bytes))
+            + pb_bytes(10, file_md5.encode())
+        )
+        cached_file = root / 'Files' / month / file_md5 / file_name
+        cached_file.parent.mkdir(parents=True, exist_ok=True)
+        cached_file.write_bytes(file_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (16, 9007199254740999, 16, 9007199254740997, other_room, 15, 1, 0, file_proto))
+        db.commit()
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '16', 'protobuf file reaches Room')
+        file_row = next(row for row in messages(other_room) if row.get('local_id') == '16')
+        file_media_id = month + ':' + file_md5
+        check('protobuf file message exposes archive file fields and media_id without synthetic text',
+              file_row['msgtype'] == 'file' and file_row['media_status'] == 'metadata_only'
+              and 'text' not in file_row
+              and file_row['file'] == {'filename': file_name, 'fileext': 'html', 'md5sum': file_md5, 'filesize': len(file_bytes), 'media_id': file_media_id})
+        file_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': file_media_id})
+        check('MCP messages_get_media fetches the cached original file into Room attachments',
+              file_result == {'status': 'available', 'path': 'attachments/' + file_md5 + '/' + file_name, 'filename': file_name}
+              and (room_dir(other_room) / file_result['path']).read_bytes() == file_bytes)
         check('BOT installation, credentials, sends and Agent tasks remain untouched', not (home / 'extensions/wecom').exists() and not (home / 'credentials/wecom.json').exists() and not list((home / 'rooms').glob('*/tasks/*')) and not (home / 'messages/receipts').exists())
         check('Base64 input stays in private credential storage and out of YAML, logs and Room messages', (key_file.stat().st_mode & 0o777) == 0o600 and all(BASE64_KEY not in p.read_text() for p in [home/'aicat.yaml', *root.glob('serve-*.log'), *home.glob('rooms/*/context/messages.log')]))
         check('plaintext database stays outside app Home and Room logs are private', not list(home.rglob('*.db')) and all((p.stat().st_mode & 0o777) == 0o600 for p in home.glob('rooms/*/context/messages.log')))
+        stop()
+        legacy = {**messages(other_room)[0], 'msgid': 'legacy-pending-only', 'historical': True}
+        legacy['raw_content'] = base64.b64encode(proto('legacy')).decode()
+        event_id = hashlib.sha256((source + '\0' + other_room + '\0' + legacy['msgid']).encode()).hexdigest()
+        old_key = hashlib.sha256((source + '\0' + event_id).encode()).hexdigest()
+        old_record = {'accountId': 'wecom-local', 'event': {'id': event_id, 'source': source,
+            'specversion': '1.0', 'type': 'org.aicat.message.received.v1',
+            'datacontenttype': 'application/json', 'data': legacy}}
+        pending_file.write_text(json.dumps({old_key: old_record}))
+        start()
+        wait(lambda: old_key not in json.loads(pending_file.read_text()), 'old host confirmation drained')
+        legacy_rows = [row for row in messages(other_room) if row['msgid'] == legacy['msgid']]
+        check('upgrade drains an old pending-only event with no corresponding source row',
+              len(legacy_rows) == 1 and 'raw_content' not in legacy_rows[0] and cursor().get('position') == '16')
         stop()
         report['fixtureMessages'] = db.execute('SELECT COUNT(*) FROM message_table').fetchone()[0]
         report['passed'] = True

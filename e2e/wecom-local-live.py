@@ -75,7 +75,7 @@ def main():
 
     def counts():
         files = list((home / 'rooms').glob('*/context/messages.log'))
-        total = events = raw = 0
+        total = events = 0
         ids = set()
         for file in files:
             for line in file.read_text().splitlines():
@@ -83,9 +83,9 @@ def main():
                 assert message['local_id'] not in ids, 'duplicate local message ID'
                 ids.add(message['local_id'])
                 total += 1
-                raw += bool(message.get('raw_content'))
+                assert 'raw_content' not in message, 'raw payload in Room history'
             events += len(file.read_text().splitlines())
-        return {'rooms': len(files), 'messages': total, 'events': events, 'rawBodies': raw}
+        return {'rooms': len(files), 'messages': total, 'events': events}
 
     try:
         probe = "import {Source} from " + json.dumps(str(Path('source.ts').resolve())) + "; const s = new Source(await Bun.stdin.json()); try {s.refresh(); const db=s['db']; db.exec('BEGIN'); const row=db.query('SELECT COUNT(*) AS count,COALESCE(MAX(message_id),0) AS max FROM message_table').get(); console.log(JSON.stringify({count:String(row.count),max:String(row.max)})); db.exec('ROLLBACK');} finally {s.close();}"
@@ -95,8 +95,8 @@ def main():
         baseline = json.loads(result.stdout)
         check('stock SQLite3MC opens the real DB and WAL using the original Base64 input', int(baseline['count']) > 0)
         identity=hashlib.sha256((local['accountId']+'\0'+local['dataDir']).encode()).hexdigest()
-        state=home/'state/wecom-local';state.mkdir(parents=True,exist_ok=True)
-        (state/('cursor-'+identity+'.json')).write_text(json.dumps({'version':1,'identity':identity,'position':'0','anchor':''}))
+        slot=home/'state/wecom-local'/hashlib.sha256(b'wecom-local').hexdigest();slot.mkdir(parents=True,exist_ok=True)
+        (slot/('cursor-'+identity+'.json')).write_text(json.dumps({'version':2,'identity':identity,'position':'0'}))
         start()
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:

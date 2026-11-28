@@ -348,6 +348,7 @@ if (import.meta.main) {
         JSON.stringify({
           accountId: String(profile.vid),
           dataDir: join(profile.data, String(profile.vid), "Data"),
+          imageCacheDirectory: join(profile.profiles, profile.selection, "Caches", "Images"),
         }) + "\n",
       );
       process.exit(0);

@@ -59,16 +59,24 @@ def main():
     plain = root/'plain-fixture.db'
     db = sqlite3.connect(plain)
     db.executescript('PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE message_table(message_id INTEGER PRIMARY KEY,server_id INTEGER,sequence INTEGER,sender_id INTEGER,conversation_id TEXT,content_type INTEGER,send_time INTEGER,flag INTEGER,content BLOB);')
+    test_room = 'S:9007199254740995_9007199254740997'
+    unnamed_room = 'S:9007199254740995_9007199254740998'
+    def write_contacts(unnamed_remark=None):
+        remarks = {9007199254740997:'ai.唯一测试会话'}
+        presentation_fixture.write(root, target, {test_room:'唯一测试会话'}, colleague_remarks=remarks, employees=tuple(remarks),
+                                   external_remarks={9007199254740998: ('', unnamed_remark or '')})
+    write_contacts()
+    (target / 'session.db').unlink()
     next_id = 1
-    def insert(text, room='test-room', flag=83886080, typ=0, outgoing=False):
+    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False):
         nonlocal next_id
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id,next_id,9007199254740995 if outgoing else 9007199254740997,room,typ,int(time.time()),flag,native_proto(text)))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id,next_id,9007199254740995 if outgoing else int(room.rsplit('_', 1)[1]),room,typ,int(time.time()),flag,native_proto(text)))
         next_id += 1
         db.commit()
         fixture.publish(plain,target)
         return 'wecom-local:'+str(next_id-1)
     insert('initial incoming')
-    fixture.legacy_cursor(home,target)
+    fixture.seed_cursor(home,target)
 
     def contexts():
         return [json.loads(line) for file in (home/'rooms').glob('*/context/messages.log') for line in file.read_text().splitlines()]
@@ -106,36 +114,30 @@ def main():
             code=process.wait(timeout=15)
             process=None
             if not crash:assert code==0
-    def send(text, reply_to=None, room=None):
+    def send(text, room=None):
         arguments={'target_room_id':room or room_id,'text':text}
-        if reply_to is not None:arguments['reply_to']=reply_to
         return fixture.mcp_call(home,port,'messages_send',arguments)
     try:
         start()
-        room_id=fixture.room_of(port,'test-room')['id']
+        room_id=fixture.room_of(port,test_room)['id']
         check('missing or wrong MCP authentication cannot execute sender',fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},False)['httpStatus']==401 and fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},'wrong')['httpStatus']==401 and not submitted())
         missing=send('no conversation name')
         check('conversation without a name in the client database returns a non-sent receipt and never runs the script',missing.get('status')!='sent' and not submitted())
         check('unknown target Room and empty text are rejected before scripts',send('x',room='0'*64).get('isError') and send('  ').get('isError') and not submitted())
-        presentation_fixture.write(root,target,{'test-room':'唯一测试会话'})
-        wait(lambda:any(json.loads(p.read_text()).get('name')=='唯一测试会话' for p in home.glob('rooms/*/presentation.json')),'conversation name')
+        write_contacts('ai.临时可接入')
+        wait(lambda:any(json.loads(p.read_text()).get('name')=='ai.唯一测试会话' for p in home.glob('rooms/*/presentation.json')),'conversation name')
         log_before=[m['msgid'] for m in contexts()]
         result=send('MCP reply 中文\n第二行')
-        check('authenticated messages_send runs the script once with the conversation name resolved by the plugin and returns client_script confirmation',result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result'] and submitted()==[{'searchName':'唯一测试会话','text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,'test-room')['settings'])
+        check('authenticated messages_send runs the script once with the conversation name resolved by the plugin and returns client_script confirmation',result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result'] and submitted()==[{'searchName':'ai.唯一测试会话','text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
         check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room']==room_id and e['status']=='sent' for e in sent_log()))
         again=send('MCP reply 中文\n第二行')
         check('each messages_send call sends exactly once without request deduplication',again['status']=='sent' and again['id']!=result['id'] and len(submitted())==2)
-        incoming=log_before[0]
-        send('reply with valid target',reply_to=incoming)
-        send('reply with unknown target',reply_to='wecom-local:999999')
-        ignored=fixture.runtime_events(home/'logs/aicat.log','room message reply target ignored')
-        check('reply_to is kept only when it names a platform message in the target Room',len(submitted())==4 and [e['replyTo'] for e in ignored]==['wecom-local:999999'] and any(e['replyTo']==incoming for e in sent_log()))
         echo=insert('MCP reply 中文\n第二行',outgoing=True)
         wait(lambda:cursor()==next_id-1,'database echo')
         row=next(m for m in contexts() if m['msgid']==echo)
         check('later DB echo enters the Room as a self platform message from the bound account',row.get('self') and row['from']=='9007199254740995' and not row.get('historical'))
         stop();start()
-        check('restart resolves the same conversation name and does not repeat sends',len(submitted())==4)
+        check('restart resolves the same conversation name and does not repeat sends',len(submitted())==2)
         mode.write_text('fail');count=len(submitted());failure=send('script failure')
         check('script failure is reported as unknown without leaking text or target',failure['status']=='unknown' and 'script failure' not in failure.get('error','') and '唯一测试会话' not in failure.get('error',''))
         time.sleep(.5)
@@ -144,9 +146,11 @@ def main():
         check('script timeout remains unknown',timeout_receipt['status']=='unknown')
         mode.write_text('normal');stop();start()
         check('timed-out send is not resubmitted after restart',len(submitted())==count+2)
-        unnamed=insert('incoming without a name',room='unnamed-room');wait(lambda:fixture.room_of(port,'unnamed-room'),'unnamed Room')
-        before=len(submitted());unknown=send('to unnamed',room=fixture.room_of(port,'unnamed-room')['id'])
-        check('a Room whose conversation name cannot be resolved is not sent and the script is not executed',unknown.get('status')!='sent' and len(submitted())==before and submitted()[-1]['searchName']=='唯一测试会话')
+        insert('admitted while the remark exists',room=unnamed_room)
+        wait(lambda:fixture.room_of(port,unnamed_room),'new Room before remark removal')
+        write_contacts()
+        before=len(submitted());unknown=send('to unnamed',room=fixture.room_of(port,unnamed_room)['id'])
+        check('a Room whose conversation name cannot be resolved is not sent and the script is not executed',unknown.get('status')!='sent' and len(submitted())==before and submitted()[-1]['searchName']=='ai.唯一测试会话')
         mode.write_text('slow');before=len(submitted())
         first=executor.submit(send,'parallel first')
         wait(lambda:len(submitted())==before+1,'first concurrent submission')

@@ -3,7 +3,6 @@ const root=path.dirname(process.argv[1]);
 const trace=x=>fs.appendFileSync(path.join(root,'codex-trace.jsonl'),JSON.stringify({...x,pid:process.pid})+'\n');
 const emit=x=>process.stdout.write(JSON.stringify(x)+'\n');
 const threads=new Map(),active=new Map();let seq=0,mcpID=100;
-function section(text,name,next){const value=text.split('\n'+name+':\n')[1]??text.split(name+':\n')[1];return JSON.parse(next?value.split('\n'+next+':\n')[0]:value);}
 function mcpURL(){
  for(const value of process.argv)if(value.startsWith('mcp_servers.aicat.url='))return JSON.parse(value.slice('mcp_servers.aicat.url='.length));
  throw Error('missing aicat MCP URL');
@@ -28,12 +27,43 @@ function finish(thread){
 }
 async function process_(thread){
  const turn=active.get(thread);if(!turn)return;
- const message=turn.messages.at(-1),content=message.text.content;
+ const message=turn.messages.at(-1),content=message.text?.content??'';
  if(content.includes('hold-agent'))return;
+ if(content==='发一张图'){
+  const filename='回复.png';
+  fs.writeFileSync(path.join(threads.get(thread).cwd,filename),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=','base64'));
+  await tool('messages_send',{target_room_id:turn.room,image:{path:filename}});
+  return finish(thread);
+ }
+ if(content==='存到我的知识库' && message.reply_to){
+  const config=threads.get(thread);
+  const history=fs.readFileSync(path.join(config.cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
+  const source=history.find(row=>row.msgid===message.reply_to);
+  if(source?.link?.image_url && !source.link.link_url && config.developerInstructions.includes('得到答复前不要写入知识库')){
+   await tool('messages_send',{target_room_id:turn.room,text:'要收藏这张图片，还是发文章链接或正文？'});
+   return finish(thread);
+  }
+ }
+ if(content==='收藏引用文章'){
+  const cwd=threads.get(thread).cwd;
+  const history=fs.readFileSync(path.join(cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
+  const article=history.find(row=>row.msgid===message.reply_to);
+  await tool('messages_send',{target_room_id:turn.room,text:'自动回复 '+(article?.link?.link_url || '未找到引用')});
+  return finish(thread);
+ }
+ if(content==='看企微 GIF'){
+  const cwd=threads.get(thread).cwd;
+  const history=fs.readFileSync(path.join(cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
+  const image=history.findLast(row=>row.image?.media_id);
+  const resolved=await tool('messages_get_media',{room_id:turn.room,media_id:image.image.media_id});
+  const original=fs.readFileSync(path.join(cwd,resolved.path));
+  if(!/^GIF8[79]a$/.test(original.subarray(0,6).toString('ascii')))throw new Error('expected original GIF');
+  await tool('messages_send',{target_room_id:turn.room,text:'已收到 GIF 原件'});
+  return finish(thread);
+ }
  if(content==='forged-target'){await tool('messages_send',{target_room_id:'not-a-room',text:'forged'});return finish(thread);}
  if(content==='auth-error'){await tool('messages_send',{target_room_id:turn.room,text:'自动回复 '+content},'wrong-token');return finish(thread);}
- if(content==='bogus-reply-to'){await tool('messages_send',{target_room_id:turn.room,text:'自动回复 '+content,reply_to:'wecom-local:not-in-room'});return finish(thread);}
- await tool('messages_send',{target_room_id:turn.room,text:'自动回复 '+content,reply_to:message.msgid});
+ await tool('messages_send',{target_room_id:turn.room,text:'自动回复 '+(content||message.msgtype)});
  finish(thread);
 }
 readline.createInterface({input:process.stdin}).on('line',line=>{
@@ -44,21 +74,25 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  if(m.method==='model/list')return emit({id:m.id,result:{data:[{model:'fixture',displayName:'Fixture',isDefault:true}],nextCursor:null}});
  if(['thread/start','thread/resume'].includes(m.method)){
   if(!p.developerInstructions||!p.developerInstructions.includes('context/messages.log'))throw Error('missing message log policy');
-  const id=p.threadId||'thread-'+process.pid+'-'+ ++seq;threads.set(id,p);
+  const identity = /^roomid: ([0-9a-f]{64})$/.exec(p.developerInstructions.split('\n', 1)[0]);
+  if (!identity) throw Error('missing stable Room ID in thread instructions');
+  const id=p.threadId||'thread-'+process.pid+'-'+ ++seq;
+  threads.set(id, {...p, roomID: identity[1]});
   return emit({id:m.id,result:{thread:{id},model:p.model||'fixture'}});
  }
  if(m.method==='turn/start'){
-  const text=p.input[0].text,messages=section(text,'trigger_messages','requesters');
-  const history=fs.readFileSync(path.join(threads.get(p.threadId).cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
+  const {trigger_messages: messages}=JSON.parse(p.input[0].text);
+  const thread=threads.get(p.threadId);
+  const history=fs.readFileSync(path.join(thread.cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
   if(history.some(row=>row.event||row.status||!row.msgid||!row.local_id))throw Error('history is not plain platform messages');
   for(const message of messages)if(!history.some(row=>row.msgid===message.msgid))throw Error('trigger missing from history');
-  const id='turn-'+ ++seq;active.set(p.threadId,{id,messages,room:section(text,'source_room').id});
+  const id='turn-'+ ++seq;active.set(p.threadId,{id,messages,room:thread.roomID});
   emit({id:m.id,result:{turn:{id}}});return setTimeout(()=>process_(p.threadId),100);
  }
  if(m.method==='turn/steer'){
   const turn=active.get(p.threadId);
   if(!turn||turn.id!==p.expectedTurnId)return emit({id:m.id,error:{code:-1,message:'no active turn'}});
-  turn.messages.push(...section(p.input[0].text,'trigger_messages','requesters'));emit({id:m.id,result:{}});return setTimeout(()=>process_(p.threadId),100);
+  turn.messages.push(...JSON.parse(p.input[0].text).trigger_messages);emit({id:m.id,result:{}});return setTimeout(()=>process_(p.threadId),100);
  }
  if(m.method==='turn/interrupt'){active.delete(p.threadId);return emit({id:m.id,result:{}});}
  if(m.method==='thread/unsubscribe'){threads.delete(p.threadId);return emit({id:m.id,result:{status:'unsubscribed'}});}

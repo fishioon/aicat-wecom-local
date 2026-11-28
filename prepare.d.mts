@@ -1,1 +1,6 @@
-export function readProfile(initializer?: string, userHome?: string): { accountId: string; dataDir: string };
+export function readProfile(initializer?: string, userHome?: string): {
+  accountId: string;
+  dataDir: string;
+  imageCacheDirectory?: string;
+  fileCacheDirectory?: string;
+};
