@@ -16,7 +16,8 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
   const peers = new Map<string, string>();
   const senders = new Set(senderIDs);
   const senderRemarks = new Map<string, string>();
-  const result = { admitted, senderRemarks };
+  const employees = new Map<string, { peer: string; authority: string; subject: string }>();
+  const result = { admitted, senderRemarks, employees };
   for (const roomID of roomIDs) {
     if (isGroupRoom(roomID)) {
       admitted.add(roomID);
@@ -55,6 +56,7 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
         if (!sameCorp || profile?.corp_id !== ownCorp) continue;
         const subject = nativeUserID(profile.pb_content);
         if (!subject) continue;
+        employees.set(roomID, { peer, authority: ownCorp, subject });
         admitted.add(roomID);
       }
     }
