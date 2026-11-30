@@ -155,6 +155,9 @@ def main():
     wait(lambda:any(m['local_id']==record for m in contexts()),label)
     return next(m for m in contexts() if m['local_id']==record)
    forwarded=card_fields('native-article',article_link+heading+thumb)
+   feed_url='https://channels.weixin.qq.com/finder-preview/pages/feed?eid=export%2Ffixture&token=0'
+   feed=card_fields('native-channels',wire(1,feed_url.encode())+wire(2,preview.encode())+wire(3,'[视频号]测试视频\n完整说明'.encode())+wire(4,'测试作者'.encode()))
+   check('Channels card keeps the original preview link, author and multiline description',feed['msgtype']=='sphfeed' and feed['sphfeed']=={'sph_name':'测试作者','feed_desc':'[视频号]测试视频\n完整说明'} and feed['link']['link_url']==feed_url and feed['link']['image_url']==preview and 'text' not in feed)
    check('native forwarded link exposes its exact original URL and title without synthetic text',forwarded['msgtype']=='link' and forwarded['action']=='send' and forwarded['link']=={'title':'分享的原文标题','description':'','link_url':source_url,'image_url':preview} and 'text' not in forwarded and 'media_status' not in forwarded)
    request=insert('收藏引用文章',extra=quote('native-article'))
    wait(lambda:completed(request) and echoed('自动回复 '+source_url),'Agent follows reply_to to the native article URL')

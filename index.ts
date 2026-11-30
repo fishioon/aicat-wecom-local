@@ -67,7 +67,7 @@ export function createChannel(api: API) {
       const changed = current && current !== presented ? current
         .map(presentation => ({ presentation, signature: JSON.stringify(presentation) }))
         .filter(({ presentation, signature }) => presentations.get(presentation.roomid) !== signature) : [];
-      const { admitted, senderRemarks } = readRoomRemarks(local, [
+      const { admitted, senderRemarks, employees } = readRoomRemarks(local, [
         ...rows.flatMap(({ message }) => message ? [message.roomid] : []),
         ...changed.map(({ presentation }) => presentation.roomid),
       ], rows.flatMap(({ message }) => message?.from && !message.self && message.sender_kind !== "room" ? [message.from] : []));
@@ -85,8 +85,10 @@ export function createChannel(api: API) {
         if (!message || !admitted.has(message.roomid)) continue;
         const historical = BigInt(row.cursor.position) <= baseline || !message.from || message.sender_kind === "room";
         const remark = !message.self && message.sender_kind !== "room" ? senderRemarks.get(message.from) : undefined;
+        const employee = employees.get(message.roomid);
         messages.push({
           ...message,
+          ...(!historical && !message.self && employee && employee.peer === message.from && { sender_identity: { authority: employee.authority, subject: employee.subject } }),
           ...(historical ? { historical: true } : {}),
           ...(remark === undefined ? {} : { sender_remark: remark }),
         });
