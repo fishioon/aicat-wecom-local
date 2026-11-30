@@ -6,7 +6,7 @@
 
 当前账号发出的消息以 `self: true`（自己发送的消息）提交给 aicat，只经 Room 的“自己发送的消息”规则触发 Agent。Agent 回复从数据库回流后同样是 `self: true`；开启该规则时，正则不能匹配 Agent 的回复。平台 Profile、密钥准备、只读数据库、WAL、游标与发送脚本均由本包维护。
 
-本企业员工发来私聊时，扩展核对消息发送者与会话对端，用原生通讯录中的企业 ID 和成员 userid 填写 `sender_identity.authority`、`sender_identity.subject`。宿主可以把这两个值随本次消息来源签名。外部联系人的备注只参与会话准入。
+本企业员工发来私聊时，扩展核对消息发送者与会话对端，用原生通讯录中的企业 ID 和成员 userid 填写 `sender_identity.authority`、`sender_identity.subject`。外部联系人私聊使用服务端写入的客服备注 `ai.<userid>` 解析成员 userid（检查 `ai.` 前缀后原样取后缀），企业 ID 取当前接入账号所属企业。无有效备注或无法核实接入企业时不放行私聊；群聊、自发和历史消息不附加此私聊身份。宿主在创建或恢复线程时把身份写入固定 MCP Header，并将同一字段交给模型理解发送者；服务端负责会员与关联冲突校验。
 
 ## 开发与打包
 
@@ -24,7 +24,7 @@ npm run e2e -- --aicat ../aicat
 
 验收使用相邻 aicat 工作区的后台构建、本机 NPM registry、隔离 Home 和协议夹具；不依赖已发布的 NPM 版本。报告、日志与截图保存在本仓库 `build/`，不会调用真实账号或显示原生窗口。`--only` 可运行单个场景；真实账号脚本需另外授权后执行。
 
-可用 `python3 e2e/wecom-local-sender-identity.py --entry "$INSTALLED_ENTRY" --runtime "$CHANNEL_HOST" --output "$REPORT_DIR"` 验证已安装包的发送者身份。`INSTALLED_ENTRY` 指向扩展的 `index.ts`，`CHANNEL_HOST` 指向 aicat 的 `channel-host` 目录。报告覆盖本企业员工、外部联系人、发送者不匹配、群聊、自发消息及历史消息。
+可用 `python3 e2e/run.py --aicat ../aicat --only wecom-local-agent` 验证独立打包、安装后的消息链路，包括本企业员工、外部联系人备注身份、自发与历史消息身份省略，以及 Agent 输入和显式 MCP 回复。跨服务会员与收藏验收见 netcat 仓库 `web/e2e/assistant-collection.mjs`，覆盖无预绑定的备注身份、无效备注、身份缺失与关联冲突。
 
 ## 分发
 

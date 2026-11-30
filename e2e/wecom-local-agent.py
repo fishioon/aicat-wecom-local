@@ -15,7 +15,7 @@ def main():
  excluded_peer='9007199254740998';excluded_chat='S:'+excluded_peer+'_'+account
  external_peer='9007199254740999';external_chat='S:'+account+'_'+external_peer
  foreign_peer='9007199254741000';foreign_chat='S:'+account+'_'+foreign_peer
- group_chat='R:100';unremarked_peer='9007199254741001';external_remark='ai.外部备注 '
+ group_chat='R:100';unremarked_peer='9007199254741001';external_remark='ai.externalmember'
  own_name='自己';own_avatar='https://avatars.fixture.test/self.png'
  own_description='我是虾虾，私云科技的 AI 助理。';own_description_field=53;conflicting_description=None
  def write_contacts(remark, excluded_remark='AI.非匹配'):
@@ -77,8 +77,8 @@ def main():
    try:
     rows=submissions()
     for row in rows[handled:]:
-     assert row['searchName'] in ('小虾新备注','ai.外部备注','企微群')
-     reply_room={'ai.外部备注':external_chat,'企微群':group_chat}.get(row['searchName'],chat)
+     assert row['searchName'] in ('小虾新备注','ai.externalmember','企微群')
+     reply_room={'ai.externalmember':external_chat,'企微群':group_chat}.get(row['searchName'],chat)
      if 'imagePath' in row:
       if not (root/'skip-image-echo').exists():
        insert('',room=reply_room,own=True,typ=4)
@@ -187,7 +187,9 @@ def main():
   wait(lambda:int(cursor()['position'])==sequence,'ignored messages');time.sleep(.5)
   check('an explicit external contact requires a lower-case ai. remark even when native identity or an ai. nickname is available', not fixture.room_of(port,excluded_chat) and all(m.get('local_id')!=skipped for m in contexts()))
   check('a native userid from a different company does not admit the Room', not fixture.room_of(port,foreign_chat) and all(m.get('local_id')!=foreign for m in contexts()))
-  check('external contact Room uses its raw relation remark', fixture.room_of(port,external_chat)['presentation']['name']=='ai.外部备注' and any(m.get('local_id')==external for m in contexts()))
+  check('external contact Room uses its raw relation remark', fixture.room_of(port,external_chat)['presentation']['name']=='ai.externalmember' and any(m.get('local_id')==external for m in contexts()))
+  external_row=next(m for m in contexts() if m['local_id']==external)
+  check('server-written external remark supplies its member identity under the receiving company', external_row['sender_identity']=={'authority':str(presentation_fixture.CORP),'subject':'externalmember'})
   write_contacts('小虾新备注','ai.刚加入')
   admitted=insert('only future messages after a remark change',room=excluded_chat,sender=excluded_peer)
   wait(lambda:fixture.room_of(port,excluded_chat) and int(cursor()['position'])==sequence,'newly admitted Room')
@@ -204,9 +206,11 @@ def main():
   write_contacts('小虾新备注','ai.刚加入')
   wait(lambda:any(m.get('local_id')==pending for m in contexts()),'remark reading recovers')
   own_row=next(m for m in contexts() if m.get('local_id')==own)
+  check('self and historical messages never carry a private sender identity', all('sender_identity' not in m for m in contexts() if m.get('self') or m.get('historical')))
   check('own account messages are published with self non-historical platform messages',own_row.get('self') and own_row['from']==account and not own_row.get('historical'))
   check('own messages with self disabled, stale and non-automatic Room messages never trigger Agent',not tasks() and not submissions())
   first=insert('auto-one');wait(lambda:completed(first),'automatic MCP reply')
+  check('employee identity reaches model input unchanged', agent_message(first)['sender_identity']=={'authority':str(presentation_fixture.CORP),'subject':'employee-'+peer})
   wait(lambda:len(echoed('自动回复 auto-one'))==1,'own reply read');settled()
   call=next(x for x in trace() if x.get('kind')=='mcp_result' and x['name']=='messages_send')
   check('whole chain: plugin message reaches Room, chat trigger starts Agent, Agent calls aicat MCP messages_send and the plugin script sends to the contact name it resolved from the client database',submissions()==[{'searchName':'小虾新备注','text':'自动回复 auto-one'}] and call['ok'] and call['result']['status']=='sent' and call['result']['result']['confirmation']=='client_script')
@@ -285,7 +289,7 @@ def main():
   assert not errors,errors
   fixture.configure_room(port,external_chat,automatic=True)
   question=insert('external-auto',room=external_chat);wait(lambda:completed(question),'external contact automatic reply');settled()
-  check('both the same-company employee without an ai remark and the external contact with an ai remark receive replies through MCP',submissions()[-1]=={'searchName':'ai.外部备注','text':'自动回复 external-auto'})
+  check('both the same-company employee without an ai remark and the external contact with an ai remark receive replies through MCP',submissions()[-1]=={'searchName':'ai.externalmember','text':'自动回复 external-auto'})
   check('the external sender keeps its local ID and its raw preferred remark reaches Room and Agent',agent_message(question)['from']==external_peer and agent_message(question)['sender_remark']==external_remark and next(m for m in contexts() if m['local_id']==question)['sender_remark']==external_remark)
   insert('group ready',room=group_chat);wait(lambda:fixture.room_of(port,group_chat),'group Room created')
   fixture.configure_room(port,group_chat,automatic=True,trigger=fixture.trigger(regex='^group-remark'))
