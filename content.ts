@@ -10,7 +10,7 @@ function classify(type: number): string {
   if (type === 1073) return "meeting";
   if ([38, 501, 503, 1011].includes(type)) return "system";
   if ([1018, 1022, 1051, 1052].includes(type)) return "event";
-  if ([13, 78, 101, 102, 539, 588, 597].includes(type)) return "mixed";
+  if ([13, 78, 101, 102, 539, 597].includes(type)) return "mixed";
   return "unknown";
 }
 
@@ -379,6 +379,23 @@ function sharedCard(content: Buffer) {
   };
   const raw = text(one(fields, 1));
   const target = http(raw);
+  if (target?.origin === "https://channels.weixin.qq.com" && target.pathname === "/finder-preview/pages/feed") {
+    const ids = target.searchParams.getAll("eid");
+    const description = one(fields, 3);
+    const author = text(one(fields, 4));
+    if (ids.length !== 1 || !/^export\/\S+$/.test(ids[0]) || !author || !description || !isUtf8(description)) return;
+    const feedDesc = description.toString().trim();
+    const cover = text(one(fields, 2));
+    return {
+      type: "sphfeed",
+      fields: {
+        sphfeed: { sph_name: author, feed_desc: feedDesc },
+        link: { title: feedDesc.split("\n", 1)[0].replace(/^\[视频号\]/, "").trim(),
+          description: feedDesc, link_url: raw, image_url: http(cover) ? cover : "" },
+      },
+      segments: undefined,
+    };
+  }
   const preview = one(fields, 7);
   const metadata = preview && protobuf(preview, 0x1fffffff);
   const cover = metadata ? text(one(metadata, 1)) : "";
@@ -399,12 +416,43 @@ function sharedCard(content: Buffer) {
   };
 }
 
+function payment(contentType: number, content: Buffer) {
+  if (contentType !== 26 && contentType !== 588 && contentType !== 589) return;
+  const fields = protobuf(content);
+  if (!fields) return;
+  const one = (number: number) => {
+    const matches = fields.filter(field => field.number === number);
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  if (contentType === 26) {
+    const wish = one(2)?.data;
+    const notice = one(11)?.data;
+    if (!wish || !isUtf8(wish) || !notice || !isUtf8(notice)) return;
+    if (/[\x00-\x1f\x7f]/.test(wish.toString()) || !notice.toString().endsWith("的红包，请进入手机版企业微信领取")) return;
+    return { type: "redpacket", fields: { redpacket: { wish: wish.toString() } } };
+  }
+  const state = one(3)?.value;
+  const amount = one(11)?.value;
+  const pending = contentType === 588 && state === 1n && one(100)?.data?.toString() === "[转账]请收款";
+  const received = contentType === 589 && state === 2n && one(101)?.data?.toString() === "[转账]已收款";
+  if ((!pending && !received) || amount === undefined || amount > BigInt(Number.MAX_SAFE_INTEGER)) return;
+  return {
+    type: "transfer",
+    fields: { transfer: {
+      amount_fen: Number(amount),
+      status: pending ? "pending" : "received",
+    } },
+  };
+}
+
 export function messageBody(contentType: number, content: Buffer): {
   type: string;
   text?: string;
   fields: Record<string, unknown>;
   segments?: ReturnType<typeof textSegments>;
 } {
+  const transfer = payment(contentType, content);
+  if (transfer) return transfer;
   const mail = forwardedMail(contentType, content);
   if (mail) {
     return {

@@ -16,7 +16,7 @@ def main():
     package = Path(__file__).resolve().parent.parent
     manifest = json.loads((package / 'package.json').read_text())
     extension = manifest['aicat']['id']
-    cases = ('wpk', 'wpk-hands') if extension == 'wpk' else ('wecom-local', 'wecom-local-new-messages', 'wecom-local-send', 'wecom-local-agent', 'wecom-local-triggers', 'wecom-local-replies', 'wecom-local-ui')
+    cases = ('wpk', 'wpk-hands') if extension == 'wpk' else ('wecom-local', 'wecom-local-new-messages', 'wecom-local-send', 'wecom-local-agent', 'wecom-local-triggers', 'wecom-local-replies', 'wecom-local-payments', 'wecom-local-ui')
     parser = argparse.ArgumentParser()
     parser.add_argument('--aicat', default=str(package.parent / 'aicat'))
     parser.add_argument('--output')
@@ -77,8 +77,8 @@ def main():
             destination = output / case
             if case == 'wecom-local-ui':
                 command = ['node', 'e2e/' + case + '.cjs', str(desktop), str(output / 'wecom-local'), str(destination)]
-            elif case == 'wecom-local-replies':
-                command = [sys.executable, 'e2e/wecom-local-agent.py', '--only-replies', '--binary', str(wrapper), '--output', str(destination)]
+            elif case in ('wecom-local-replies', 'wecom-local-payments'):
+                command = [sys.executable, 'e2e/wecom-local-agent.py', '--only-' + case.removeprefix('wecom-local-'), '--binary', str(wrapper), '--output', str(destination)]
             elif extension == 'wpk':
                 command = ['node', 'e2e/' + case + '.cjs', str(binaries / 'aicat-e2e'), str(destination)]
             else:

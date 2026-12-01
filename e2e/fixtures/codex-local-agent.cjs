@@ -29,6 +29,16 @@ async function process_(thread){
  const turn=active.get(thread);if(!turn)return;
  const message=turn.messages.at(-1),content=message.text?.content??'';
  if(content.includes('hold-agent'))return;
+ if(message.msgtype==='transfer'){
+  const payment=message.transfer;
+  const label=payment.status==='pending'?'转账待收款：':'转账状态：已收款，';
+  await tool('messages_send',{target_room_id:turn.room,text:label+(payment.amount_fen/100).toFixed(2)+' 元'});
+  return finish(thread);
+ }
+ if(message.msgtype==='redpacket'){
+  await tool('messages_send',{target_room_id:turn.room,text:'收到红包消息：'+message.redpacket.wish+'；领取状态未知'});
+  return finish(thread);
+ }
  if(content==='发一张图'){
   const filename='回复.png';
   fs.writeFileSync(path.join(threads.get(thread).cwd,filename),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=','base64'));

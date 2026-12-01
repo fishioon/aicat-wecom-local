@@ -133,6 +133,7 @@ def fixture_env(root, target, account='9007199254740995'):
 
 def write_config(home, port, target, enabled=True, codex=None, account='9007199254740995'):
     value={'gateway':{'addr':'127.0.0.1:'+str(port)},'systemProxy':{'enabled':False},'extensions':{'traffic':{'enabled':False},'wecom-local':{'enabled':enabled,'settings':{'accountId':account,'dataDir':str(target)}}}}
+    value['roomDefaults']={'automatic':False}
     if codex:
         value['messageExecution']={'codexBinary':str(codex)}
     (home/'aicat.yaml').write_text(json.dumps(value))

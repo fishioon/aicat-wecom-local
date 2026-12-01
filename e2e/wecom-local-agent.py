@@ -6,7 +6,7 @@ base=importlib.util.module_from_spec(spec);spec.loader.exec_module(base)
 fixture=base.fixture
 
 def main():
- p=argparse.ArgumentParser();p.add_argument('--binary',default='bin/aicat-cli-e2e');p.add_argument('--output');p.add_argument('--only-replies',action='store_true');args=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--binary',default='bin/aicat-cli-e2e');p.add_argument('--output');p.add_argument('--only-replies',action='store_true');p.add_argument('--only-payments',action='store_true');args=p.parse_args()
  os.umask(0o077)
  root=Path(args.output or ('build/wecom-local-agent-'+time.strftime('%Y%m%d-%H%M%S'))).resolve();root.mkdir(parents=True,exist_ok=False)
  home=root/'home';target=root/'database';home.mkdir();target.mkdir()
@@ -29,6 +29,8 @@ def main():
  codex=root/'codex';codex.write_text('#!/bin/sh\nexec '+shlex.quote(str(runtime/'bun'))+' '+shlex.quote(str(fake))+' "$@"\n');codex.chmod(0o700)
  script=root/'send-script';script.write_text('#!/usr/bin/python3\nimport hashlib,json,sys\nfrom pathlib import Path\np=Path('+repr(str(root/'submissions.jsonl'))+')\nrequest=json.load(sys.stdin)\nif "imagePath" in request:request["sha256"]=hashlib.sha256(Path(request["imagePath"]).read_bytes()).hexdigest()\nwith p.open("a") as f:f.write(json.dumps(request)+"\\n")\n');script.chmod(0o700)
  fixture.write_config(home,port,target,codex=codex);fixture.write_credentials(home)
+ if args.only_payments:
+  config=json.loads((home/'aicat.yaml').read_text());config.pop('roomDefaults');(home/'aicat.yaml').write_text(json.dumps(config))
  plain=root/'plain.db';db=sqlite3.connect(plain,check_same_thread=False);lock=threading.RLock()
  db.executescript('PRAGMA page_size=4096;PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE message_table(message_id INTEGER PRIMARY KEY,server_id INTEGER,sequence INTEGER,sender_id INTEGER,conversation_id TEXT,content_type INTEGER,send_time INTEGER,flag INTEGER,content BLOB,client_id TEXT,extra_content BLOB);')
  sequence=0
@@ -117,6 +119,33 @@ def main():
   wait(lambda:any(json.loads(p.read_text()).get('name')=='小虾新备注' for p in home.glob('rooms/*/presentation.json')),'metadata-only contact rename')
   check('metadata-only contact/group renames do not append messages or start Agent',before_log=={str(p):p.read_bytes() for p in home.glob('rooms/*/context/messages.log')} and not tasks() and not trace())
   check('first activation starts at the latest database row without importing history or starting Agent',not contexts() and not tasks() and not trace())
+  if args.only_payments:
+   report['command'].append('--only-payments')
+   from payment_fixture import transfer, redpacket
+   def payment_settled():
+    wait(lambda:int(cursor()['position'])==sequence and all(echoed(row['text']) for row in submissions()),'payment echoes settled');time.sleep(.6)
+   for typ,payload,kind,body,reply in [
+    (588,transfer(1,2000),'transfer',{'amount_fen':2000,'status':'pending'},'转账待收款：20.00 元'),
+    (589,transfer(2,2000),'transfer',{'amount_fen':2000,'status':'received'},'转账状态：已收款，20.00 元'),
+    (26,redpacket(),'redpacket',{'wish':'恭喜发财，大吉大利'},'收到红包消息：恭喜发财，大吉大利；领取状态未知'),
+   ]:
+    mid=insert(payload,typ=typ)
+    wait(lambda:completed(mid) and echoed(reply),'payment reaches Agent and MCP reply')
+    stored=next(m for m in contexts() if m['local_id']==mid);incoming=agent_message(mid)
+    check(kind+' '+str(typ)+' keeps verified fields through encrypted DB, Room and Agent',stored['msgtype']==kind and incoming['msgtype']==kind and stored[kind]==body and incoming[kind]==body and 'text' not in stored and 'text' not in incoming)
+    payment_settled()
+   check('new admitted direct Room processes payment without manually enabling automation',fixture.room_of(port,chat)['settings']['automatic'])
+   check('payment instructions distinguish pending, received and unknown redpacket claim status',any('transfer.status=pending' in x.get('params',{}).get('developerInstructions','') and '红包未提供领取状态或金额时不要猜测' in x.get('params',{}).get('developerInstructions','') for x in trace()))
+   count=len(tasks());sent=len(submissions());own=insert(transfer(2,2000),typ=589,own=True)
+   wait(lambda:any(m['local_id']==own for m in contexts()),'own receipt persisted');payment_settled()
+   check('own collection receipt is preserved without triggering a reply loop',len(tasks())==count and len(submissions())==sent and next(m for m in contexts() if m['local_id']==own)['transfer']['status']=='received')
+   for typ,payload in [(588,transfer(2,2000)),(589,transfer(1,2000)),(588,transfer(1,2000)[:-1]),(26,base.native_proto('红包'))]:
+    mid=insert(payload,typ=typ,own=True);wait(lambda:any(m['local_id']==mid for m in contexts()),'unknown payment shape persisted')
+    stored=next(m for m in contexts() if m['local_id']==mid)
+    check('unverified payment shape remains unknown '+str(mid),stored['msgtype']=='unknown' and 'transfer' not in stored and 'redpacket' not in stored and 'text' not in stored)
+   check('payment replies use authenticated MCP and one channel send each',len(submissions())==3 and len([x for x in trace() if x.get('kind')=='mcp_result' and x.get('name')=='messages_send' and x.get('ok')])==3)
+   report['passed']=True
+   return
   insert('message before automation');wait(lambda:fixture.room_of(port,chat),'Room created')
   time.sleep(.3);check('new messages reach the Room but do not start Agent before the Room enables automation',len(contexts())==1 and not tasks() and not trace())
   room_id=fixture.configure_room(port,chat,automatic=True)
