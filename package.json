@@ -2,8 +2,12 @@
   "name": "@aicat/wecom-local",
   "version": "0.1.2",
   "type": "module",
+  "bin": {
+    "wecom-channels-resolve": "./channels-resolve.ts"
+  },
   "files": [
     "index.ts",
+    "channels-resolve.ts",
     "prepare.mjs",
     "prepare.d.mts",
     "source.ts",
