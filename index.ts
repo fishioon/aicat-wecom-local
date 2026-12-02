@@ -5,7 +5,7 @@ import { Sender } from "./sender";
 import { readProfile } from "./prepare.mjs";
 import type { Presentation } from "./presentation";
 import { readRoomRemarks } from "./room-remarks";
-import { stageFile, stageImage, waitForFile, waitForImage } from "./image-cache";
+import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
 import { SelfProfileReader, profileDefaults } from "./self-profile";
 
 const stateVersion = 2;
@@ -32,6 +32,8 @@ export function createChannel(api: API) {
   let cursorFile="";
   let imageCacheDirectory: string | undefined;
   let fileCacheDirectory: string | undefined;
+  let videoCacheDirectory: string | undefined;
+  let emotionCacheDirectory: string | undefined;
   const selfProfile = new SelfProfileReader(local);
   let profileVersion = "";
   const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
@@ -122,10 +124,17 @@ export function createChannel(api: API) {
         throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
       if (typeof profile.imageCacheDirectory === "string" && path.isAbsolute(profile.imageCacheDirectory)) {
         imageCacheDirectory = profile.imageCacheDirectory;
-        fileCacheDirectory = path.join(path.dirname(profile.imageCacheDirectory), "Files");
+        const caches = path.dirname(profile.imageCacheDirectory);
+        fileCacheDirectory = path.join(caches, "Files");
+        videoCacheDirectory = path.join(caches, "Videos");
+        emotionCacheDirectory = path.join(caches, "Emotions");
       }
       if (typeof profile.fileCacheDirectory === "string" && path.isAbsolute(profile.fileCacheDirectory))
         fileCacheDirectory = profile.fileCacheDirectory;
+      if (typeof profile.videoCacheDirectory === "string" && path.isAbsolute(profile.videoCacheDirectory))
+        videoCacheDirectory = profile.videoCacheDirectory;
+      if (typeof profile.emotionCacheDirectory === "string" && path.isAbsolute(profile.emotionCacheDirectory))
+        emotionCacheDirectory = profile.emotionCacheDirectory;
       fs.mkdirSync(root,{recursive:true,mode:0o700});
       for(const name of fs.readdirSync(path.dirname(root))) {
         if(/^(cursor-|message-format-|automation-).+\.json$/.test(name))
@@ -176,11 +185,18 @@ export function createChannel(api: API) {
     },
     observe() {return {position:cursor.position,baseline:baseline.toString(),accountId:local.accountId};},
     async getMedia({ roomid, msgtype, media_id, directory }: { roomid?: string; msgtype?: string; media_id: string; directory: string }) {
-      const isFile = msgtype === "file";
-      const cache = isFile ? fileCacheDirectory : imageCacheDirectory;
+      const isFile = msgtype === "file" || msgtype === "video";
+      const isEmotion = msgtype === "emotion";
+      const cache = msgtype === "file"
+        ? fileCacheDirectory
+        : msgtype === "video"
+          ? videoCacheDirectory
+          : isEmotion
+            ? emotionCacheDirectory
+            : imageCacheDirectory;
       if (closed || !cache) return null;
-      const stage = isFile ? stageFile : stageImage;
-      const waitFor = isFile ? waitForFile : waitForImage;
+      const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
+      const waitFor = isFile ? waitForFile : isEmotion ? waitForEmotion : waitForImage;
       const cached = await stage(cache, media_id, directory);
       if (cached || closed || !roomid) return cached;
       const key = (msgtype || "image") + "\0" + roomid + "\0" + media_id;

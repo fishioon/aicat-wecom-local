@@ -327,7 +327,7 @@ def main():
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         insert(2, direct_room, '私聊消息')
         insert(3, other_room, '自己发出的消息', flag=2)
-        insert(4, other_room, '图片元数据', typ=29)
+        insert(4, other_room, '图片元数据', typ=4)
         publish(db_path, target)
         write_contacts('ai.小虾')
         save_keys()
@@ -575,6 +575,112 @@ def main():
         check('MCP messages_get_media fetches the cached original file into Room attachments',
               file_result == {'status': 'available', 'path': 'attachments/' + file_md5 + '/' + file_name, 'filename': file_name}
               and (room_dir(other_room) / file_result['path']).read_bytes() == file_bytes)
+        ext_video_bytes = b'\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ext-video'
+        ext_video_md5 = '174d32f6dc926269df35c1a44fd9e587'
+        ext_video_proto = (
+            pb_bytes(1, b'https://imunion.weixin.qq.com/cgi-bin/mmae-bin/tpdownloadmedia?param=sample')
+            + pb_varint(3 * 8) + pb_varint(len(ext_video_bytes))
+            + pb_varint(4 * 8) + pb_varint(40)
+            + pb_bytes(9, ext_video_md5.encode())
+        )
+        cached_ext_video = root / 'Videos' / month / ext_video_md5 / (ext_video_md5 + '.mov')
+        cached_ext_video.parent.mkdir(parents=True, exist_ok=True)
+        cached_ext_video.write_bytes(ext_video_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (17, 9007199254741000, 17, 9007199254740997, other_room, 103, 1, 0, ext_video_proto))
+        native_video_bytes = b'\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  native-video'
+        native_video_md5 = hashlib.md5(native_video_bytes).hexdigest()
+        native_video_file_id = '306902010204623060020100native-video-file-id'
+        native_video_cache_key = hashlib.md5(native_video_file_id.encode()).hexdigest()
+        native_video_proto = (
+            pb_bytes(2, native_video_file_id.encode())
+            + pb_varint(3 * 8) + pb_varint(len(native_video_bytes))
+            + pb_varint(4 * 8) + pb_varint(7)
+            + pb_bytes(9, native_video_md5.encode())
+        )
+        cached_native_video = root / 'Videos' / month / native_video_cache_key / (native_video_cache_key + '.mov')
+        cached_native_video.parent.mkdir(parents=True, exist_ok=True)
+        cached_native_video.write_bytes(native_video_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (18, 9007199254741001, 18, 9007199254740997, other_room, 23, 1, 0, native_video_proto))
+        db.commit()
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '18', 'protobuf videos reach Room')
+        ext_video_row = next(row for row in messages(other_room) if row.get('local_id') == '17')
+        ext_video_media_id = month + ':' + ext_video_md5
+        check('external chat video (content_type 103) exposes archive video fields and media_id without synthetic text',
+              ext_video_row['msgtype'] == 'video' and ext_video_row['media_status'] == 'metadata_only'
+              and 'text' not in ext_video_row
+              and ext_video_row['video'] == {'filesize': len(ext_video_bytes), 'play_length': 40, 'md5sum': ext_video_md5, 'media_id': ext_video_media_id})
+        ext_video_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': ext_video_media_id})
+        check('MCP messages_get_media fetches external chat video from Videos cache into Room attachments',
+              ext_video_result == {'status': 'available', 'path': 'attachments/' + ext_video_md5 + '/' + ext_video_md5 + '.mov', 'filename': ext_video_md5 + '.mov'}
+              and (room_dir(other_room) / ext_video_result['path']).read_bytes() == ext_video_bytes)
+        native_video_row = next(row for row in messages(other_room) if row.get('local_id') == '18')
+        native_video_media_id = month + ':' + native_video_cache_key
+        check('native chat video (content_type 23) exposes archive video fields and file-id cache media_id without synthetic text',
+              native_video_row['msgtype'] == 'video' and native_video_row['media_status'] == 'metadata_only'
+              and 'text' not in native_video_row
+              and native_video_row['video'] == {'filesize': len(native_video_bytes), 'play_length': 7, 'md5sum': native_video_md5, 'media_id': native_video_media_id})
+        native_video_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': native_video_media_id})
+        check('MCP messages_get_media fetches native chat video from Videos cache into Room attachments',
+              native_video_result == {'status': 'available', 'path': 'attachments/' + native_video_cache_key + '/' + native_video_cache_key + '.mov', 'filename': native_video_cache_key + '.mov'}
+              and (room_dir(other_room) / native_video_result['path']).read_bytes() == native_video_bytes)
+        native_emotion_bytes = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=')
+        native_emotion_md5 = hashlib.md5(native_emotion_bytes).hexdigest()
+        native_emotion_url = 'https://wework.qpic.cn/wwpic3az/sample_native_emotion/0'
+        native_emotion_url_md5 = hashlib.md5(native_emotion_url.encode()).hexdigest()
+        native_emotion_proto = (
+            pb_bytes(1, native_emotion_url.encode())
+            + pb_varint(2 * 8) + pb_varint(1)
+            + pb_varint(4 * 8) + pb_varint(len(native_emotion_bytes))
+            + pb_bytes(6, native_emotion_md5.encode())
+            + pb_varint(7 * 8) + pb_varint(475)
+            + pb_varint(8 * 8) + pb_varint(449)
+            + pb_varint(11 * 8) + pb_varint(2)
+        )
+        cached_native_emotion = root / 'Emotions' / month / native_emotion_md5 / (native_emotion_md5 + '.gif')
+        cached_native_emotion.parent.mkdir(parents=True, exist_ok=True)
+        cached_native_emotion.write_bytes(native_emotion_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (19, 9007199254741002, 19, 9007199254740997, other_room, 29, 1, 0, native_emotion_proto))
+        ext_emotion_bytes = base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')
+        ext_emotion_md5 = hashlib.md5(ext_emotion_bytes).hexdigest()
+        ext_emotion_url = 'https://wework.qpic.cn/wwpic3az/wwwx_sample_ext_emotion/0'
+        ext_emotion_url_md5 = hashlib.md5(ext_emotion_url.encode()).hexdigest()
+        ext_emotion_proto = (
+            pb_bytes(1, ext_emotion_url.encode())
+            + pb_varint(2 * 8) + pb_varint(2)
+            + pb_bytes(6, ext_emotion_md5.encode())
+            + pb_varint(7 * 8) + pb_varint(240)
+            + pb_varint(8 * 8) + pb_varint(240)
+            + pb_bytes(9, '动画表情'.encode())
+            + pb_varint(11 * 8) + pb_varint(102)
+        )
+        cached_ext_emotion = root / 'Emotions' / month / ext_emotion_url_md5 / (ext_emotion_url_md5 + '.gif')
+        cached_ext_emotion.parent.mkdir(parents=True, exist_ok=True)
+        cached_ext_emotion.write_bytes(ext_emotion_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (20, 9007199254741003, 20, 9007199254740997, other_room, 29, 1, 0, ext_emotion_proto))
+        db.commit()
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '20', 'protobuf emotions reach Room')
+        native_emotion_row = next(row for row in messages(other_room) if row.get('local_id') == '19')
+        native_emotion_media_id = month + ':' + native_emotion_md5 + ':' + native_emotion_url_md5
+        check('native custom emotion (content_type 29) exposes archive emotion fields and media_id without synthetic text',
+              native_emotion_row['msgtype'] == 'emotion' and native_emotion_row['media_status'] == 'metadata_only'
+              and 'text' not in native_emotion_row
+              and native_emotion_row['emotion'] == {'width': 475, 'height': 449, 'imagesize': len(native_emotion_bytes), 'md5sum': native_emotion_md5, 'media_id': native_emotion_media_id})
+        native_emotion_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': native_emotion_media_id})
+        check('MCP messages_get_media fetches native PNG emotion from Emotions cache with normalized .png extension',
+              native_emotion_result == {'status': 'available', 'path': 'attachments/' + native_emotion_md5 + '/' + native_emotion_md5 + '.png', 'filename': native_emotion_md5 + '.png'}
+              and (room_dir(other_room) / native_emotion_result['path']).read_bytes() == native_emotion_bytes)
+        ext_emotion_row = next(row for row in messages(other_room) if row.get('local_id') == '20')
+        ext_emotion_media_id = month + ':' + ext_emotion_md5 + ':' + ext_emotion_url_md5
+        check('external emotion (content_type 29) omits unknown imagesize and exposes fallback cache media_id',
+              ext_emotion_row['msgtype'] == 'emotion' and ext_emotion_row['media_status'] == 'metadata_only'
+              and 'text' not in ext_emotion_row
+              and ext_emotion_row['emotion'] == {'width': 240, 'height': 240, 'md5sum': ext_emotion_md5, 'media_id': ext_emotion_media_id})
+        ext_emotion_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': ext_emotion_media_id})
+        check('MCP messages_get_media fetches external GIF emotion from URL-MD5 Emotions cache into Room attachments',
+              ext_emotion_result == {'status': 'available', 'path': 'attachments/' + ext_emotion_md5 + '/' + ext_emotion_url_md5 + '.gif', 'filename': ext_emotion_url_md5 + '.gif'}
+              and (room_dir(other_room) / ext_emotion_result['path']).read_bytes() == ext_emotion_bytes)
         check('BOT installation, credentials, sends and Agent tasks remain untouched', not (home / 'extensions/wecom').exists() and not (home / 'credentials/wecom.json').exists() and not list((home / 'rooms').glob('*/tasks/*')) and not (home / 'messages/receipts').exists())
         check('Base64 input stays in private credential storage and out of YAML, logs and Room messages', (key_file.stat().st_mode & 0o777) == 0o600 and all(BASE64_KEY not in p.read_text() for p in [home/'aicat.yaml', *root.glob('serve-*.log'), *home.glob('rooms/*/context/messages.log')]))
         check('plaintext database stays outside app Home and Room logs are private', not list(home.rglob('*.db')) and all((p.stat().st_mode & 0o777) == 0o600 for p in home.glob('rooms/*/context/messages.log')))
@@ -591,7 +697,7 @@ def main():
         wait(lambda: old_key not in json.loads(pending_file.read_text()), 'old host confirmation drained')
         legacy_rows = [row for row in messages(other_room) if row['msgid'] == legacy['msgid']]
         check('upgrade drains an old pending-only event with no corresponding source row',
-              len(legacy_rows) == 1 and 'raw_content' not in legacy_rows[0] and cursor().get('position') == '16')
+              len(legacy_rows) == 1 and 'raw_content' not in legacy_rows[0] and cursor().get('position') == '20')
         stop()
         report['fixtureMessages'] = db.execute('SELECT COUNT(*) FROM message_table').fetchone()[0]
         report['passed'] = True

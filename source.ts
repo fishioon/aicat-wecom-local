@@ -7,7 +7,7 @@ import { PresentationReader } from "./presentation";
 const maxImage = 128 << 20;
 const mediaTypes = new Set(["image", "voice", "file", "video", "emotion"]);
 import { conversationType, messageBody, replyClientID } from "./content";
-import { imageMediaID } from "./image-cache";
+import { emotionMediaID, imageMediaID } from "./image-cache";
 
 export type LocalConfig = {
   accountId: string;
@@ -153,13 +153,18 @@ export class Source {
         const millis = Number(row.send_time * 1000n);
         if (!Number.isSafeInteger(millis))
           throw Error("INVALID_MESSAGE_TIMESTAMP");
-        const { type, text, fields, segments } = messageBody(contentType, Buffer.from(row.content));
+        const { type, text, fields, segments, mediaKey } = messageBody(contentType, Buffer.from(row.content));
         const clientID = type === "text" && row.extra_content?.length ? replyClientID(row.extra_content) : undefined;
         const replyTo = clientID ? this.parentMessageID(row, clientID) : undefined;
         const image = fields.image as { md5sum?: string } | undefined;
         const mediaID = type === "image" && image?.md5sum ? imageMediaID(millis, image.md5sum) : undefined;
         const file = fields.file as { md5sum?: string } | undefined;
         const fileMediaID = type === "file" && file?.md5sum ? imageMediaID(millis, file.md5sum) : undefined;
+        const video = fields.video as { md5sum?: string } | undefined;
+        const videoKey = mediaKey || video?.md5sum;
+        const videoMediaID = type === "video" && videoKey ? imageMediaID(millis, videoKey) : undefined;
+        const emotion = fields.emotion as { md5sum?: string } | undefined;
+        const emotionMedia = type === "emotion" && emotion?.md5sum ? emotionMediaID(millis, emotion.md5sum, mediaKey) : undefined;
         const message: Message = {
           msgid: `wecom-local:${row.message_id}`,
           ...(replyTo && { reply_to: replyTo }),
@@ -177,6 +182,8 @@ export class Source {
           ...fields,
           ...(mediaID ? { image: { ...image, media_id: mediaID } } : {}),
           ...(fileMediaID ? { file: { ...file, media_id: fileMediaID } } : {}),
+          ...(videoMediaID ? { video: { ...video, media_id: videoMediaID } } : {}),
+          ...(emotionMedia ? { emotion: { ...emotion, media_id: emotionMedia } } : {}),
           local_id: String(row.message_id),
           server_id: String(row.server_id ?? 0n),
           sequence: String(row.sequence ?? 0n),

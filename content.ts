@@ -1,11 +1,14 @@
 import { isUtf8 } from "node:buffer";
+import { createHash } from "node:crypto";
 import { transferMedia } from "./media";
 
 function classify(type: number): string {
   if ([0, 2, 6, 1001, 1002, 1003, 1006].includes(type)) return "text";
-  if ([29, 4].includes(type)) return "image";
+  if (type === 4) return "image";
+  if (type === 29) return "emotion";
   if (type === 14) return "voice";
   if ([15, 16].includes(type)) return "file";
+  if ([23, 103].includes(type)) return "video";
   if (type === 40) return "voip";
   if (type === 1073) return "meeting";
   if ([38, 501, 503, 1011].includes(type)) return "system";
@@ -450,6 +453,7 @@ export function messageBody(contentType: number, content: Buffer): {
   text?: string;
   fields: Record<string, unknown>;
   segments?: ReturnType<typeof textSegments>;
+  mediaKey?: string;
 } {
   const transfer = payment(contentType, content);
   if (transfer) return transfer;
@@ -464,6 +468,10 @@ export function messageBody(contentType: number, content: Buffer): {
     const card = sharedCard(content);
     if (card) return card;
   }
+  const video = protobufVideo(contentType, content);
+  if (video) return video;
+  const emotion = protobufEmotion(contentType, content);
+  if (emotion) return emotion;
   const type = classify(contentType);
   if (type === "unknown") {
     const link = xmlLink(content);
@@ -490,6 +498,64 @@ function fileExtension(filename: string): string {
   if (dot <= 0 || dot === filename.length - 1) return "";
   const ext = filename.slice(dot + 1).toLowerCase();
   return /^[a-z0-9]{1,16}$/.test(ext) ? ext : "";
+}
+
+function protobufVideo(contentType: number, content: Buffer) {
+  if (contentType !== 23 && contentType !== 103) return;
+  if (!content.length || content[0] === 60) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  const rawSize = fields.find(field => field.number === 3 && field.value !== undefined)?.value;
+  const filesize = rawSize !== undefined && rawSize >= 0n && rawSize <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rawSize) : 0;
+  const rawDuration = fields.find(field => field.number === 4 && field.value !== undefined)?.value;
+  const playLength = rawDuration !== undefined && rawDuration >= 0n && rawDuration <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rawDuration) : 0;
+  const rawMD5 = stringField(fields, 9).toLowerCase();
+  const md5sum = /^[a-f0-9]{32}$/.test(rawMD5) ? rawMD5 : "";
+  const fileID = contentType === 23 ? stringField(fields, 2) : "";
+  const mediaKey = fileID ? createHash("md5").update(fileID).digest("hex") : md5sum;
+  if (!filesize && !playLength && !md5sum && !mediaKey) return;
+  return {
+    type: "video",
+    fields: {
+      video: {
+        filesize,
+        play_length: playLength,
+        md5sum,
+      },
+    },
+    mediaKey,
+  };
+}
+
+function protobufEmotion(contentType: number, content: Buffer) {
+  if (contentType !== 29) return;
+  if (!content.length || content[0] === 60) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  const rawMD5 = stringField(fields, 6).toLowerCase();
+  const md5sum = /^[a-f0-9]{32}$/.test(rawMD5) ? rawMD5 : "";
+  if (!md5sum) return;
+  const positiveInt = (number: number) => {
+    const raw = fields.find(field => field.number === number && field.value !== undefined)?.value;
+    return raw !== undefined && raw > 0n && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : 0;
+  };
+  const imagesize = positiveInt(4);
+  const width = positiveInt(7);
+  const height = positiveInt(8);
+  const url = stringField(fields, 1);
+  const urlMD5 = /^https?:\/\//i.test(url) ? createHash("md5").update(url).digest("hex") : "";
+  return {
+    type: "emotion",
+    fields: {
+      emotion: {
+        ...(width > 0 ? { width } : {}),
+        ...(height > 0 ? { height } : {}),
+        ...(imagesize > 0 ? { imagesize } : {}),
+        md5sum,
+      },
+    },
+    ...(urlMD5 && urlMD5 !== md5sum ? { mediaKey: urlMD5 } : {}),
+  };
 }
 
 function protobufFile(content: Buffer) {
@@ -524,8 +590,12 @@ function bodyFields(
   switch (type) {
     case "image":
       return { image: { md5sum: attr("md5"), filesize: size() } };
+    case "emotion":
+      return { emotion: {} };
     case "voice":
       return { voice: {} };
+    case "video":
+      return { video: {} };
     case "file": {
       const parsed = protobufFile(content);
       if (parsed) return { file: parsed };

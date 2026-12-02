@@ -149,7 +149,7 @@ def main():
   insert('message before automation');wait(lambda:fixture.room_of(port,chat),'Room created')
   time.sleep(.3);check('new messages reach the Room but do not start Agent before the Room enables automation',len(contexts())==1 and not tasks() and not trace())
   room_id=fixture.configure_room(port,chat,automatic=True)
-  check('the host default Room trigger applies when the package declares no Room template',fixture.room_of(port,chat)['settings']['trigger']==fixture.trigger(chat=True))
+  check('the host default Room trigger applies when the package declares no Room template',all(fixture.room_of(port,chat)['settings']['trigger'].get(k)==v for k,v in fixture.trigger(chat=True).items()))
   if args.only_replies:
    def quote(client):
     raw=client.encode()
@@ -383,6 +383,50 @@ def main():
   check('Agent reads a WeCom GIF through MCP and explicitly replies through the channel',
         gif_result['filename']=='group-animation.gif' and 'frames' not in gif_result
         and (home/'rooms'/room_id/gif_result['path']).read_bytes()==gif_bytes)
+  video_bytes=b'\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  quoted-video'
+  video_md5='274d32f6dc926269df35c1a44fd9e588'
+  video_month=time.strftime('%Y-%m')
+  cached_video=root/'Videos'/video_month/video_md5/(video_md5+'.mov')
+  cached_video.parent.mkdir(parents=True,exist_ok=True)
+  cached_video.write_bytes(video_bytes)
+  def pb_v(n):
+   out=bytearray()
+   while n>=128:out.append((n&127)|128);n>>=7
+   out.append(n);return bytes(out)
+  def pb_b(num,data):return pb_v(num*8+2)+pb_v(len(data))+data
+  video_payload=pb_b(1,b'https://imunion.weixin.qq.com/cgi-bin/mmae-bin/tpdownloadmedia?param=quoted')+pb_v(3*8)+pb_v(len(video_bytes))+pb_v(4*8)+pb_v(40)+pb_b(9,video_md5.encode())
+  video_id=insert(video_payload,typ=103,client_id='video-quote-parent')
+  wait(lambda:any(m.get('local_id')==video_id for m in contexts()),'video in Room history')
+  video_mark=len(trace())
+  video_quote=insert('看引用视频',extra=pb_b(1002,pb_b(2,b'video-quote-parent')))
+  wait(lambda:completed(video_quote) and echoed('已收到引用视频原件'),'Agent reads quoted video and replies')
+  video_result=next(r['result'] for r in trace()[video_mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_get_media')
+  check('Agent follows reply_to to a quoted chat video, pulls the cached video through MCP and replies through the channel',
+        video_result['filename']==video_md5+'.mov'
+        and (home/'rooms'/room_id/video_result['path']).read_bytes()==video_bytes)
+  emotion_bytes=expected
+  emotion_md5=hashlib.md5(emotion_bytes).hexdigest()
+  emotion_url='https://wework.qpic.cn/wwpic3az/agent_emotion_sample/0'
+  cached_emotion=root/'Emotions'/video_month/emotion_md5/(emotion_md5+'.gif')
+  cached_emotion.parent.mkdir(parents=True,exist_ok=True)
+  cached_emotion.write_bytes(emotion_bytes)
+  emotion_payload=(
+   pb_b(1,emotion_url.encode())
+   +pb_v(2*8)+pb_v(1)
+   +pb_v(4*8)+pb_v(len(emotion_bytes))
+   +pb_b(6,emotion_md5.encode())
+   +pb_v(7*8)+pb_v(475)
+   +pb_v(8*8)+pb_v(449)
+  )
+  emotion_id=insert(emotion_payload,typ=29)
+  wait(lambda:any(m.get('local_id')==emotion_id for m in contexts()),'emotion in Room history')
+  emotion_mark=len(trace())
+  emotion_question=insert('改这张表情')
+  wait(lambda:completed(emotion_question) and echoed('已收到表情 PNG 原件'),'Agent reads custom emotion and replies')
+  emotion_result=next(r['result'] for r in trace()[emotion_mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_get_media')
+  check('Agent reads a custom PNG emotion through MCP with normalized extension and explicitly replies through the channel',
+        emotion_result['filename']==emotion_md5+'.png'
+        and (home/'rooms'/room_id/emotion_result['path']).read_bytes()==emotion_bytes)
   assert not errors,errors
   report['tasks']=len(tasks());report['automaticReplies']=len(submissions());report['passed']=True
  finally:

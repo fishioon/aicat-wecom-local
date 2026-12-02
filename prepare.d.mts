@@ -3,4 +3,6 @@ export function readProfile(initializer?: string, userHome?: string): {
   dataDir: string;
   imageCacheDirectory?: string;
   fileCacheDirectory?: string;
+  videoCacheDirectory?: string;
+  emotionCacheDirectory?: string;
 };

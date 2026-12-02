@@ -71,6 +71,28 @@ async function process_(thread){
   await tool('messages_send',{target_room_id:turn.room,text:'已收到 GIF 原件'});
   return finish(thread);
  }
+ if(content==='看引用视频' && message.reply_to){
+  const cwd=threads.get(thread).cwd;
+  const history=fs.readFileSync(path.join(cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
+  const video=history.find(row=>row.msgid===message.reply_to);
+  if(video?.msgtype!=='video' || !video.video?.media_id)throw new Error('expected quoted video media_id');
+  const resolved=await tool('messages_get_media',{room_id:turn.room,media_id:video.video.media_id});
+  const original=fs.readFileSync(path.join(cwd,resolved.path));
+  if(!original.subarray(4,8).equals(Buffer.from('ftyp')))throw new Error('expected video container bytes');
+  await tool('messages_send',{target_room_id:turn.room,text:'已收到引用视频原件'});
+  return finish(thread);
+ }
+ if(content==='改这张表情'){
+  const cwd=threads.get(thread).cwd;
+  const history=fs.readFileSync(path.join(cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
+  const emotion=history.findLast(row=>row.msgtype==='emotion' && row.emotion?.media_id);
+  if(!emotion)throw new Error('expected emotion media_id');
+  const resolved=await tool('messages_get_media',{room_id:turn.room,media_id:emotion.emotion.media_id});
+  const original=fs.readFileSync(path.join(cwd,resolved.path));
+  if(!original.subarray(0,8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a])))throw new Error('expected PNG emotion bytes');
+  await tool('messages_send',{target_room_id:turn.room,text:'已收到表情 PNG 原件'});
+  return finish(thread);
+ }
  if(content==='forged-target'){await tool('messages_send',{target_room_id:'not-a-room',text:'forged'});return finish(thread);}
  if(content==='auth-error'){await tool('messages_send',{target_room_id:turn.room,text:'自动回复 '+content},'wrong-token');return finish(thread);}
  await tool('messages_send',{target_room_id:turn.room,text:'自动回复 '+(content||message.msgtype)});
