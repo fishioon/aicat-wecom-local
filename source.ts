@@ -157,7 +157,7 @@ export class Source {
         const clientID = type === "text" && row.extra_content?.length ? replyClientID(row.extra_content) : undefined;
         const replyTo = clientID ? this.parentMessageID(row, clientID) : undefined;
         const image = fields.image as { md5sum?: string } | undefined;
-        const mediaID = type === "image" && image?.md5sum ? imageMediaID(millis, image.md5sum) : undefined;
+        const mediaID = type === "image" && image?.md5sum ? imageMediaID(millis, image.md5sum, mediaKey) : undefined;
         const file = fields.file as { md5sum?: string } | undefined;
         const fileMediaID = type === "file" && file?.md5sum ? imageMediaID(millis, file.md5sum) : undefined;
         const video = fields.video as { md5sum?: string } | undefined;

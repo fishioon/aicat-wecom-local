@@ -427,6 +427,27 @@ def main():
   check('Agent reads a custom PNG emotion through MCP with normalized extension and explicitly replies through the channel',
         emotion_result['filename']==emotion_md5+'.png'
         and (home/'rooms'/room_id/emotion_result['path']).read_bytes()==emotion_bytes)
+  ext_img_bytes=b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00quoted-ext-image'
+  ext_img_orig_md5='c90c4cfd5370311636817228d5c8f9ae'
+  ext_img_preview_url='https://imunion.weixin.qq.com/cgi-bin/mmae-bin/tpdownloadmedia?param=agent_quoted_ext_img'
+  ext_img_preview_md5=hashlib.md5(ext_img_preview_url.encode()).hexdigest()
+  cached_ext_img=root/'image-cache'/video_month/ext_img_preview_md5/ext_img_preview_md5
+  cached_ext_img.parent.mkdir(parents=True,exist_ok=True)
+  cached_ext_img.write_bytes(ext_img_bytes)
+  ext_img_payload=(
+   pb_v(4*8)+pb_v(159727)
+   +pb_b(10,ext_img_orig_md5.encode())
+   +pb_b(26,ext_img_preview_url.encode())
+  )
+  ext_img_id=insert(ext_img_payload,typ=101,client_id='ext-image-quote-parent')
+  wait(lambda:any(m.get('local_id')==ext_img_id for m in contexts()),'external image in Room history')
+  ext_img_mark=len(trace())
+  ext_img_quote=insert('看引用外部图',extra=pb_b(1002,pb_b(2,b'ext-image-quote-parent')))
+  wait(lambda:completed(ext_img_quote) and echoed('已收到引用外部图片'),'Agent reads quoted external image and replies')
+  ext_img_result=next(r['result'] for r in trace()[ext_img_mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_get_media')
+  check('Agent follows reply_to to a quoted external WeChat image (content_type 101), pulls the cached preview through MCP and replies through the channel',
+        ext_img_result['filename']==ext_img_preview_md5
+        and (home/'rooms'/room_id/ext_img_result['path']).read_bytes()==ext_img_bytes)
   assert not errors,errors
   report['tasks']=len(tasks());report['automaticReplies']=len(submissions());report['passed']=True
  finally:

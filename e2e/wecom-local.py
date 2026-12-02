@@ -327,7 +327,7 @@ def main():
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         insert(2, direct_room, '私聊消息')
         insert(3, other_room, '自己发出的消息', flag=2)
-        insert(4, other_room, '图片元数据', typ=4)
+        insert(4, other_room, '图片元数据', typ=7)
         publish(db_path, target)
         write_contacts('ai.小虾')
         save_keys()
@@ -681,6 +681,81 @@ def main():
         check('MCP messages_get_media fetches external GIF emotion from URL-MD5 Emotions cache into Room attachments',
               ext_emotion_result == {'status': 'available', 'path': 'attachments/' + ext_emotion_md5 + '/' + ext_emotion_url_md5 + '.gif', 'filename': ext_emotion_url_md5 + '.gif'}
               and (room_dir(other_room) / ext_emotion_result['path']).read_bytes() == ext_emotion_bytes)
+        ext_hd_image_bytes = b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00ext-hd-image'
+        ext_hd_image_md5 = hashlib.md5(ext_hd_image_bytes).hexdigest()
+        ext_hd_preview_url = 'https://imunion.weixin.qq.com/cgi-bin/mmae-bin/tpdownloadmedia?param=ext_hd_preview'
+        ext_hd_preview_md5 = hashlib.md5(ext_hd_preview_url.encode()).hexdigest()
+        ext_hd_proto = (
+            pb_varint(4 * 8) + pb_varint(len(ext_hd_image_bytes))
+            + pb_bytes(10, ext_hd_image_md5.encode())
+            + pb_bytes(26, ext_hd_preview_url.encode())
+        )
+        cached_ext_hd = root / 'image-cache' / month / (ext_hd_image_md5 + '_HD') / ext_hd_image_md5
+        cached_ext_hd.parent.mkdir(parents=True, exist_ok=True)
+        cached_ext_hd.write_bytes(ext_hd_image_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (21, 9007199254741004, 21, 9007199254740997, other_room, 101, 1, 0, ext_hd_proto))
+        ext_preview_bytes = b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00ext-preview-image'
+        ext_preview_orig_md5 = 'b90c4cfd5370311636817228d5c8f9ad'
+        ext_preview_url = 'https://imunion.weixin.qq.com/cgi-bin/mmae-bin/tpdownloadmedia?param=ext_preview_only'
+        ext_preview_md5 = hashlib.md5(ext_preview_url.encode()).hexdigest()
+        ext_preview_proto = (
+            pb_varint(4 * 8) + pb_varint(159727)
+            + pb_bytes(10, ext_preview_orig_md5.encode())
+            + pb_bytes(26, ext_preview_url.encode())
+        )
+        cached_ext_preview = root / 'image-cache' / month / ext_preview_md5 / ext_preview_md5
+        cached_ext_preview.parent.mkdir(parents=True, exist_ok=True)
+        cached_ext_preview.write_bytes(ext_preview_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (22, 9007199254741005, 22, 9007199254740997, other_room, 101, 1, 0, ext_preview_proto))
+        db.commit()
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '22', 'external images reach Room')
+        ext_hd_row = next(row for row in messages(other_room) if row.get('local_id') == '21')
+        ext_hd_media_id = month + ':' + ext_hd_image_md5 + ':' + ext_hd_preview_md5
+        check('external chat image (content_type 101) exposes archive image fields and media_id without synthetic text',
+              ext_hd_row['msgtype'] == 'image' and ext_hd_row['media_status'] == 'metadata_only'
+              and 'text' not in ext_hd_row
+              and ext_hd_row['image'] == {'md5sum': ext_hd_image_md5, 'filesize': len(ext_hd_image_bytes), 'media_id': ext_hd_media_id})
+        ext_hd_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': ext_hd_media_id})
+        check('MCP messages_get_media fetches external chat image from _HD Images cache into Room attachments',
+              ext_hd_result == {'status': 'available', 'path': 'attachments/' + ext_hd_image_md5 + '/' + ext_hd_image_md5, 'filename': ext_hd_image_md5}
+              and (room_dir(other_room) / ext_hd_result['path']).read_bytes() == ext_hd_image_bytes)
+        ext_preview_row = next(row for row in messages(other_room) if row.get('local_id') == '22')
+        ext_preview_media_id = month + ':' + ext_preview_orig_md5 + ':' + ext_preview_md5
+        check('external chat image without _HD exposes archive image fields and preview fallback media_id',
+              ext_preview_row['msgtype'] == 'image' and ext_preview_row['media_status'] == 'metadata_only'
+              and 'text' not in ext_preview_row
+              and ext_preview_row['image'] == {'md5sum': ext_preview_orig_md5, 'filesize': 159727, 'media_id': ext_preview_media_id})
+        ext_preview_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': ext_preview_media_id})
+        check('MCP messages_get_media falls back to preview URL-MD5 Images cache when _HD is absent',
+              ext_preview_result == {'status': 'available', 'path': 'attachments/' + ext_preview_orig_md5 + '/' + ext_preview_md5, 'filename': ext_preview_md5}
+              and (room_dir(other_room) / ext_preview_result['path']).read_bytes() == ext_preview_bytes)
+        ext_file_bytes = b'# external wechat file sample\n'
+        ext_file_md5 = hashlib.md5(ext_file_bytes).hexdigest()
+        ext_file_name = '外部清单.md'
+        ext_file_proto = (
+            pb_bytes(2, ext_file_name.encode())
+            + pb_bytes(3, b'https://imunion.weixin.qq.com/cgi-bin/mmae-bin/tpdownloadmedia?param=ext_file')
+            + pb_varint(4 * 8) + pb_varint(len(ext_file_bytes))
+            + pb_bytes(10, ext_file_md5.encode())
+        )
+        cached_ext_file = root / 'Files' / month / ext_file_md5 / ext_file_name
+        cached_ext_file.parent.mkdir(parents=True, exist_ok=True)
+        cached_ext_file.write_bytes(ext_file_bytes)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (23, 9007199254741006, 23, 9007199254740997, other_room, 102, 1, 0, ext_file_proto))
+        db.commit()
+        publish(db_path, target)
+        wait(lambda: cursor().get('position') == '23', 'external file reaches Room')
+        ext_file_row = next(row for row in messages(other_room) if row.get('local_id') == '23')
+        ext_file_media_id = month + ':' + ext_file_md5
+        check('external chat file (content_type 102) exposes archive file fields and media_id without synthetic text',
+              ext_file_row['msgtype'] == 'file' and ext_file_row['media_status'] == 'metadata_only'
+              and 'text' not in ext_file_row
+              and ext_file_row['file'] == {'filename': ext_file_name, 'fileext': 'md', 'md5sum': ext_file_md5, 'filesize': len(ext_file_bytes), 'media_id': ext_file_media_id})
+        ext_file_result = mcp_call(home, port, 'messages_get_media', {'room_id': room_dir(other_room).name, 'media_id': ext_file_media_id})
+        check('MCP messages_get_media fetches external chat file from Files cache into Room attachments',
+              ext_file_result == {'status': 'available', 'path': 'attachments/' + ext_file_md5 + '/' + ext_file_name, 'filename': ext_file_name}
+              and (room_dir(other_room) / ext_file_result['path']).read_bytes() == ext_file_bytes)
         check('BOT installation, credentials, sends and Agent tasks remain untouched', not (home / 'extensions/wecom').exists() and not (home / 'credentials/wecom.json').exists() and not list((home / 'rooms').glob('*/tasks/*')) and not (home / 'messages/receipts').exists())
         check('Base64 input stays in private credential storage and out of YAML, logs and Room messages', (key_file.stat().st_mode & 0o777) == 0o600 and all(BASE64_KEY not in p.read_text() for p in [home/'aicat.yaml', *root.glob('serve-*.log'), *home.glob('rooms/*/context/messages.log')]))
         check('plaintext database stays outside app Home and Room logs are private', not list(home.rglob('*.db')) and all((p.stat().st_mode & 0o777) == 0o600 for p in home.glob('rooms/*/context/messages.log')))
@@ -697,7 +772,7 @@ def main():
         wait(lambda: old_key not in json.loads(pending_file.read_text()), 'old host confirmation drained')
         legacy_rows = [row for row in messages(other_room) if row['msgid'] == legacy['msgid']]
         check('upgrade drains an old pending-only event with no corresponding source row',
-              len(legacy_rows) == 1 and 'raw_content' not in legacy_rows[0] and cursor().get('position') == '20')
+              len(legacy_rows) == 1 and 'raw_content' not in legacy_rows[0] and cursor().get('position') == '23')
         stop()
         report['fixtureMessages'] = db.execute('SELECT COUNT(*) FROM message_table').fetchone()[0]
         report['passed'] = True

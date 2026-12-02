@@ -9,22 +9,21 @@ const maxFileBytes = 50 << 20;
 const imageCacheWaitMillis = 12_000;
 const imageCachePollMillis = 500;
 
-export function imageMediaID(millis: number, md5sum: string): string | undefined {
+export function imageMediaID(millis: number, md5sum: string, fallbackMD5?: string): string | undefined {
   if (!md5Pattern.test(md5sum)) return;
   const date = new Date(millis);
   const year = date.getFullYear();
   if (!Number.isInteger(year) || year < 1 || year > 9999) return;
   const month = String(date.getMonth() + 1).padStart(2, "0");
-  return `${String(year).padStart(4, "0")}-${month}:${md5sum.toLowerCase()}`;
-}
-
-export function emotionMediaID(millis: number, md5sum: string, fallbackMD5?: string): string | undefined {
-  const base = imageMediaID(millis, md5sum);
-  if (!base) return;
+  const base = `${String(year).padStart(4, "0")}-${month}:${md5sum.toLowerCase()}`;
   if (fallbackMD5 && md5Pattern.test(fallbackMD5) && fallbackMD5.toLowerCase() !== md5sum.toLowerCase()) {
     return `${base}:${fallbackMD5.toLowerCase()}`;
   }
   return base;
+}
+
+export function emotionMediaID(millis: number, md5sum: string, fallbackMD5?: string): string | undefined {
+  return imageMediaID(millis, md5sum, fallbackMD5);
 }
 
 export async function waitForImage(root: string, mediaID: string, signal: AbortSignal): Promise<boolean> {
@@ -146,24 +145,34 @@ async function copyCachedFile(filename: string, directory: string, name: string)
 }
 
 function* cachedImages(root: string, mediaID: string) {
-  const media = mediaPattern.exec(mediaID);
+  const media = emotionMediaPattern.exec(mediaID);
   if (!media) throw Error("INVALID_MEDIA_ID");
-  const [, month, md5sum] = media;
+  const [, month, md5sum, fallbackMD5] = media;
   const monthly = path.join(root, month);
-  const original = path.join(monthly, md5sum + "_HD");
   try {
-    if (!fs.lstatSync(monthly).isDirectory() || !fs.lstatSync(original).isDirectory()) return;
-    const entries = fs.readdirSync(original, { withFileTypes: true })
-      .sort((left, right) => Number(left.name === md5sum) - Number(right.name === md5sum));
-    for (const entry of entries) {
-      const name = entry.name;
-      if (!entry.isFile() || name === ".DS_Store" || name.endsWith(".wxworkdownload")) continue;
-      const file = path.join(original, name);
-      if (supportedImage(fs.lstatSync(file, { throwIfNoEntry: false }))) yield { file, name, md5sum };
-    }
+    if (!fs.lstatSync(monthly).isDirectory()) return;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
+  }
+  const directories = fallbackMD5
+    ? [path.join(monthly, md5sum + "_HD"), path.join(monthly, fallbackMD5)]
+    : [path.join(monthly, md5sum + "_HD")];
+  for (const original of directories) {
+    try {
+      if (!fs.lstatSync(original).isDirectory()) continue;
+      const entries = fs.readdirSync(original, { withFileTypes: true })
+        .sort((left, right) => Number(left.name === md5sum) - Number(right.name === md5sum));
+      for (const entry of entries) {
+        const name = entry.name;
+        if (!entry.isFile() || name === ".DS_Store" || name.endsWith(".wxworkdownload")) continue;
+        const file = path.join(original, name);
+        if (supportedImage(fs.lstatSync(file, { throwIfNoEntry: false }))) yield { file, name, md5sum };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
   }
 }
 

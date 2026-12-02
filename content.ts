@@ -4,16 +4,16 @@ import { transferMedia } from "./media";
 
 function classify(type: number): string {
   if ([0, 2, 6, 1001, 1002, 1003, 1006].includes(type)) return "text";
-  if (type === 4) return "image";
+  if ([7, 101].includes(type)) return "image";
   if (type === 29) return "emotion";
   if (type === 14) return "voice";
-  if ([15, 16].includes(type)) return "file";
+  if ([15, 16, 102].includes(type)) return "file";
   if ([23, 103].includes(type)) return "video";
   if (type === 40) return "voip";
   if (type === 1073) return "meeting";
   if ([38, 501, 503, 1011].includes(type)) return "system";
   if ([1018, 1022, 1051, 1052].includes(type)) return "event";
-  if ([13, 78, 101, 102, 539, 597].includes(type)) return "mixed";
+  if ([13, 78, 539, 597].includes(type)) return "mixed";
   return "unknown";
 }
 
@@ -472,6 +472,8 @@ export function messageBody(contentType: number, content: Buffer): {
   if (video) return video;
   const emotion = protobufEmotion(contentType, content);
   if (emotion) return emotion;
+  const externalImage = protobufExternalImage(contentType, content);
+  if (externalImage) return externalImage;
   const type = classify(contentType);
   if (type === "unknown") {
     const link = xmlLink(content);
@@ -555,6 +557,31 @@ function protobufEmotion(contentType: number, content: Buffer) {
       },
     },
     ...(urlMD5 && urlMD5 !== md5sum ? { mediaKey: urlMD5 } : {}),
+  };
+}
+
+function protobufExternalImage(contentType: number, content: Buffer) {
+  if (contentType !== 101) return;
+  if (!content.length || content[0] === 60) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  const rawMD5 = stringField(fields, 10).toLowerCase();
+  const md5sum = /^[a-f0-9]{32}$/.test(rawMD5) ? rawMD5 : "";
+  const rawSize = fields.find(field => field.number === 4 && field.value !== undefined)?.value;
+  const filesize = rawSize !== undefined && rawSize >= 0n && rawSize <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rawSize) : 0;
+  const previewURL = stringField(fields, 26);
+  const previewMD5 = /^https?:\/\//i.test(previewURL) ? createHash("md5").update(previewURL).digest("hex") : "";
+  const primary = md5sum || previewMD5;
+  if (!primary) return;
+  return {
+    type: "image",
+    fields: {
+      image: {
+        md5sum: primary,
+        filesize,
+      },
+    },
+    ...(previewMD5 && previewMD5 !== primary ? { mediaKey: previewMD5 } : {}),
   };
 }
 
