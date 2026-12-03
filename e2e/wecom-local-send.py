@@ -63,14 +63,15 @@ def main():
     unnamed_room = 'S:9007199254740995_9007199254740998'
     def write_contacts(unnamed_remark=None):
         remarks = {9007199254740997:'ai.唯一测试会话'}
-        presentation_fixture.write(root, target, {test_room:'唯一测试会话'}, colleague_remarks=remarks, employees=tuple(remarks),
+        presentation_fixture.write(root, target, {test_room:'唯一测试会话', 'MAIL':'企业邮箱', 'Y:10115':'对外收款'}, colleague_remarks=remarks, employees=tuple(remarks),
                                    external_remarks={9007199254740998: ('', unnamed_remark or '')})
     write_contacts()
     (target / 'session.db').unlink()
     next_id = 1
-    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False):
+    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False, raw=None):
         nonlocal next_id
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id,next_id,9007199254740995 if outgoing else int(room.rsplit('_', 1)[1]),room,typ,int(time.time()),flag,native_proto(text)))
+        sender_id = 9007199254740995 if outgoing else (int(room.rsplit('_', 1)[1]) if room.startswith('S:') else 0)
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id,next_id,sender_id,room,typ,int(time.time()),flag,raw if raw is not None else native_proto(text)))
         next_id += 1
         db.commit()
         fixture.publish(plain,target)
@@ -151,6 +152,16 @@ def main():
         write_contacts()
         before=len(submitted());unknown=send('to unnamed',room=fixture.room_of(port,unnamed_room)['id'])
         check('a Room whose conversation name cannot be resolved is not sent and the script is not executed',unknown.get('status')!='sent' and len(submitted())==before and submitted()[-1]['searchName']=='ai.唯一测试会话')
+        insert('',room='MAIL',typ=10,raw=b'\x0a\x17noreply@example.invalid\x1a\x0c\xe8\xb4\xa6\xe6\x88\xb7\xe9\xaa\x8c\xe8\xaf\x81')
+        insert('',room='Y:10115',typ=539,raw=b'\x18\x64\x72\x16\xe6\x94\xb6\xe6\xac\xbe\xe9\x80\x9a\xe7\x9f\xa5\xef\xbc\x9a1.00\xe5\x85\x83')
+        wait(lambda:fixture.room_of(port,'MAIL') and fixture.room_of(port,'Y:10115'),'system notification rooms admitted')
+        mail_msg=next(m for m in contexts() if m['roomid']=='MAIL')
+        pay_msg=next(m for m in contexts() if m['roomid']=='Y:10115')
+        check('MAIL and Y:<id> are admitted as read-only system rooms with structured info',mail_msg['room_type']=='system' and mail_msg['msgtype']=='system' and mail_msg['info']['title']=='账户验证' and pay_msg['room_type']=='system' and pay_msg['msgtype']=='system' and pay_msg['info']['amount_fen']==100)
+        before=len(submitted())
+        mail_send=send('do not send to mail',room=fixture.room_of(port,'MAIL')['id'])
+        app_send=send('do not send to app',room=fixture.room_of(port,'Y:10115')['id'])
+        check('outbound sends to MAIL and Y:<id> system rooms are rejected before executing scripts',mail_send.get('status')!='sent' and app_send.get('status')!='sent' and len(submitted())==before and (home/'logs/aicat.log').read_text().count('LOCAL_SEND_TARGET_UNSUPPORTED')>=2)
         mode.write_text('slow');before=len(submitted())
         first=executor.submit(send,'parallel first')
         wait(lambda:len(submitted())==before+1,'first concurrent submission')

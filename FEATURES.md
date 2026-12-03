@@ -8,11 +8,11 @@
 
 高级设置默认折叠，仅公开 accountId/dataDir 与私有 key；无 Codex、自动处理、model、prompt 或会话规则。公开字段在 extensions.wecom-local.settings，密钥在 credentials/wecom-local.json 的 values（0600），通过 stdin 交包，不写 YAML、Room、日志或参数。真实原生启用的隐私授权与 headless 验证分别验收。
 
-收到新消息后，进入「消息」选择 Room。群聊全部接入。私聊取对方的企微本地身份。同企业员工使用原生 `userid`，外部联系人使用原始备注 `ai.<非空 ID>`，前缀区分大小写。每个已接入会话对应一个 Room，按账号及数据目录隔离。Room 设置控制自动处理、Room prompt、model 与触发条件；发送寻址由插件自行完成。包内不声明 Room 模板，新 Room 使用 aicat 默认值：自动处理关闭，Chat 模式开启。Agent 固定 Codex app-server。
+收到新消息后，进入「消息」选择 Room。群聊、企业邮箱（`MAIL`）及企微应用通知（`Y:<数字>`）全部接入，其中 `MAIL` 与 `Y:<数字>` 为只读系统会话（`room_type: "system"`，仅存档不自动回复，且外发接口直接拒绝而不执行发送脚本）。私聊取对方的企微本地身份。同企业员工使用原生 `userid`，外部联系人使用原始备注 `ai.<非空 ID>`，前缀区分大小写。每个已接入会话对应一个 Room，按账号及数据目录隔离。Room 设置控制自动处理、Room prompt、model 与触发条件；发送寻址由插件自行完成。包内不声明 Room 模板，新 Room 使用 aicat 默认值：自动处理关闭，Chat 模式开启。Agent 固定 Codex app-server。
 
 ## 读取与恢复
 
-企业微信转发的公众号文章卡片（消息类型 13）与 XML 分享链接以 `msgtype: "link"` 进入 Room，从 protobuf 字段 `1` 读取原文链接、`3` 读取标题、`7.1` 读取封面。Room 消息的 `link.link_url` 和 `link.image_url` 分别保留原文和封面，并省略 `text` 与 `media_status`。只有图片或封面时，虾虾收到含糊的收藏要求会先询问用户要保存图片还是补充原文。
+企业微信分享的链接卡片（消息类型 13，含公众号文章、外部网页与企微文档卡片）、商品小程序卡片（597）、微盘分享卡片（221）与 XML 分享链接以 `msgtype: "link"` 进入 Room，其中 13 从 protobuf 字段 `1` 读取原文链接、`3` 读取标题、`4` 读取摘要、`7.1` 或 `2` 读取封面。微信小程序卡片（78）以 `msgtype: "weapp"`、图文混排（123）以 `msgtype: "mixed"`、合并转发聊天记录（4）以 `msgtype: "chatrecord"`、官方图文与直播推送（31/676）以 `msgtype: "news"`（`info.item`）、应用通知/收款汇总/新邮件到达/退款/权限配置（573/539/10/547/111）以 `msgtype: "system"`（`info`）进入 Room，均省略 `text` 与 `media_status`。只有图片或封面时，虾虾收到含糊的收藏要求会先询问用户要保存图片还是补充原文。
 
 企微文本引用从 `extra_content` 的 protobuf 字段 `1002.2` 读取直接父消息的 `client_id`。同会话中只有一条更早的匹配消息时，扩展输出 `reply_to: "wecom-local:<message_id>"`。当前正文和真实 @ 保持原样；历史中查不到、匹配有歧义或元数据损坏时，按普通文本接入。
 

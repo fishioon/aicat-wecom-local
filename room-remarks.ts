@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { Database } from "bun:sqlite";
-import { directRoomPeer, isGroupRoom, nativeUserID } from "./content";
+import { directRoomPeer, isGroupRoom, isSystemRoom, nativeUserID } from "./content";
 import type { LocalConfig } from "./source";
 import { openDatabase } from "./sqlite";
 
@@ -19,7 +19,7 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
   const identities = new Map<string, { peer: string; authority: string; subject: string }>();
   const result = { admitted, senderRemarks, identities };
   for (const roomID of roomIDs) {
-    if (isGroupRoom(roomID)) {
+    if (isGroupRoom(roomID) || isSystemRoom(roomID)) {
       admitted.add(roomID);
       continue;
     }

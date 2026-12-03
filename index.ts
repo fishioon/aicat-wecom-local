@@ -5,6 +5,7 @@ import { Sender } from "./sender";
 import { readProfile } from "./prepare.mjs";
 import type { Presentation } from "./presentation";
 import { readRoomRemarks } from "./room-remarks";
+import { isSystemRoom } from "./content";
 import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
 import { SelfProfileReader, profileDefaults } from "./self-profile";
 
@@ -175,6 +176,9 @@ export function createChannel(api: API) {
       sending=true;
       try {
         const data = (event as { data?: { roomid?: string; msgtype?: string } } | null)?.data;
+        if (typeof data?.roomid === "string" && isSystemRoom(data.roomid)) {
+          throw Error("LOCAL_SEND_TARGET_UNSUPPORTED");
+        }
         const imageRoom = data?.msgtype === "image" && typeof data.roomid === "string" ? data.roomid : "";
         const after = imageRoom ? source.latestCursor() : undefined;
         const result = await sender.send(event);

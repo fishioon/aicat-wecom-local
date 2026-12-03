@@ -165,8 +165,13 @@ export function directRoomPeer(room: string, account: string) {
   if (direct?.[2] === account && direct[1] !== account) return direct[1];
 }
 
+export function isSystemRoom(room: string) {
+  return room === "MAIL" || /^Y:\d+$/.test(room);
+}
+
 export function conversationType(room: string, account: string): string {
   if (isGroupRoom(room)) return "group";
+  if (isSystemRoom(room)) return "system";
   const direct = /^S:(\d+)_(\d+)$/.exec(room);
   if (direct && direct.slice(1).includes(account)) return "direct";
   return "unknown";
@@ -307,6 +312,17 @@ function stringField(fields: ProtoField[], number: number): string {
   return /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) ? "" : value.trim();
 }
 
+function uintField(fields: ProtoField[], number: number): number | undefined {
+  const value = fields.find(field => field.number === number && field.value !== undefined)?.value;
+  return value !== undefined && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : undefined;
+}
+
+function httpURL(value: string): URL | undefined {
+  if (!/^https?:\/\//i.test(value) || /[\s\\]/.test(value)) return;
+  const url = URL.parse(value);
+  return url?.hostname && !url.username && !url.password ? url : undefined;
+}
+
 function cardURL(value: string): URL | null {
   const url = URL.parse(value);
   if (!url?.hostname || url.username || url.password || /\s/.test(value)) return null;
@@ -402,11 +418,12 @@ function sharedCard(content: Buffer) {
   const preview = one(fields, 7);
   const metadata = preview && protobuf(preview, 0x1fffffff);
   const cover = metadata ? text(one(metadata, 1)) : "";
+  const icon = text(one(fields, 2));
   const imageTarget = target && (
     /(^|\.)qpic\.cn$/i.test(target.hostname) ||
     /\.(png|jpe?g|gif|webp|avif)$/i.test(target.pathname)
   );
-  const imageURL = http(cover) ? cover : imageTarget ? raw : "";
+  const imageURL = http(cover) ? cover : http(icon) ? icon : imageTarget ? raw : "";
   const isArticle = target?.hostname === "mp.weixin.qq.com" && /^\/s(?:\/|$)/.test(target.pathname);
   if (!isArticle && !imageURL) return;
   const linkURL = target && !imageTarget && raw !== imageURL ? raw : "";
@@ -448,6 +465,262 @@ function payment(contentType: number, content: Buffer) {
   };
 }
 
+function weappCard(contentType: number, content: Buffer) {
+  if (contentType !== 78) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  const raw = fields?.find(field => field.number === 107 && field.data)?.data;
+  const app = raw && protobuf(raw, maxWireFieldNumber);
+  if (!fields || !app) return;
+  const username = stringField(app, 1);
+  if (!username) return;
+  return {
+    type: "weapp",
+    fields: {
+      weapp: {
+        title: stringField(app, 7) || stringField(fields, 3),
+        description: stringField(app, 8),
+        username,
+        displayname: stringField(app, 10),
+      },
+    },
+  };
+}
+
+function shopCard(contentType: number, content: Buffer) {
+  if (contentType !== 597) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  const extra = fields?.find(field => field.number === 50 && field.data)?.data;
+  const shop = extra && protobuf(extra, maxWireFieldNumber);
+  if (!fields || !shop) return;
+  const title = stringField(fields, 9);
+  const linkURL = stringField(shop, 2);
+  if (!title || !httpURL(linkURL)) return;
+  const cover = stringField(fields, 8);
+  return {
+    type: "link",
+    fields: {
+      link: {
+        title,
+        description: stringField(fields, 13),
+        link_url: linkURL,
+        image_url: httpURL(cover) ? cover : "",
+      },
+    },
+  };
+}
+
+function wedriveFile(contentType: number, content: Buffer) {
+  if (contentType !== 221) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  const raw = fields?.find(field => field.number === 34 && field.data)?.data;
+  const ext = raw && protobuf(raw, maxWireFieldNumber);
+  const cardRaw = ext?.find(field => field.number === 2 && field.data)?.data;
+  const card = cardRaw && protobuf(cardRaw, maxWireFieldNumber);
+  if (!fields || !card) return;
+  const linkURL = stringField(card, 1);
+  if (!httpURL(linkURL)) return;
+  const title = stringField(card, 3) || stringField(fields, 2);
+  const icon = stringField(card, 2) || stringField(fields, 33);
+  return {
+    type: "link",
+    fields: {
+      link: {
+        title,
+        description: stringField(card, 4),
+        link_url: linkURL,
+        image_url: httpURL(icon) ? icon : "",
+      },
+    },
+  };
+}
+
+function nestedEntryContent(entry: ProtoField[]): { kind: "text" | "image"; content: string } | undefined {
+  const subType = entry.find(field => field.number === 5)?.value;
+  if (subType === 2n) {
+    const raw = entry.find(field => field.number === 101 && field.data)?.data;
+    const seg = raw && textSegments(raw);
+    if (seg?.text) return { kind: "text", content: JSON.stringify({ content: seg.text }) };
+  } else if (subType === 14n) {
+    const raw = entry.find(field => field.number === 103 && field.data)?.data;
+    const img = raw && protobuf(raw, maxWireFieldNumber);
+    const md5 = img ? stringField(img, 10).toLowerCase() : "";
+    if (/^[a-f0-9]{32}$/.test(md5)) {
+      return { kind: "image", content: JSON.stringify({ md5sum: md5, filesize: uintField(img!, 4) ?? 0 }) };
+    }
+  }
+}
+
+function mixedMessage(contentType: number, content: Buffer) {
+  if (contentType !== 123) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  const items: { type: string; content: string }[] = [];
+  for (const field of fields) {
+    if (field.number !== 1 || !field.data) continue;
+    const entry = protobuf(field.data, maxWireFieldNumber);
+    const parsed = entry && nestedEntryContent(entry);
+    if (parsed) items.push({ type: parsed.kind, content: parsed.content });
+  }
+  if (!items.length) return;
+  return { type: "mixed", fields: { mixed: { item: items } } };
+}
+
+function chatRecord(contentType: number, content: Buffer) {
+  if (contentType !== 4) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  const title = stringField(fields, 2);
+  const items: { type: string; msgtime: number; content: string; from_chatroom: boolean }[] = [];
+  for (const field of fields) {
+    if (field.number !== 1 || !field.data) continue;
+    const entry = protobuf(field.data, maxWireFieldNumber);
+    const parsed = entry && nestedEntryContent(entry);
+    if (!parsed || !entry) continue;
+    items.push({
+      type: parsed.kind === "text" ? "ChatRecordText" : "ChatRecordImage",
+      msgtime: uintField(entry, 2) ?? 0,
+      content: parsed.content,
+      from_chatroom: false,
+    });
+  }
+  if (!items.length) return;
+  return { type: "chatrecord", fields: { chatrecord: { title, item: items } } };
+}
+
+function newsNotification(contentType: number, content: Buffer) {
+  if (contentType !== 31 && contentType !== 676) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  if (contentType === 31) {
+    const items: { title: string; description: string; url: string; picurl: string }[] = [];
+    for (const field of fields) {
+      if (field.number !== 1 || !field.data) continue;
+      const card = protobuf(field.data, maxWireFieldNumber);
+      if (!card) continue;
+      const title = stringField(card, 1);
+      const url = stringField(card, 5) || stringField(card, 6);
+      if (!title || !httpURL(url)) continue;
+      const pic = stringField(card, 2);
+      items.push({ title, description: stringField(card, 3), url, picurl: httpURL(pic) ? pic : "" });
+    }
+    if (!items.length) return;
+    return { type: "news", fields: { info: { item: items } } };
+  }
+  const raw = fields.find(field => field.number === 4 && field.data)?.data;
+  const card = raw && protobuf(raw, maxWireFieldNumber);
+  if (!card) return;
+  const title = stringField(card, 1);
+  const url = stringField(card, 4) || stringField(card, 5);
+  if (!title || !httpURL(url)) return;
+  const pic = stringField(card, 3);
+  return {
+    type: "news",
+    fields: { info: { item: [{ title, description: stringField(card, 2), url, picurl: httpURL(pic) ? pic : "" }] } },
+  };
+}
+
+function systemNotification(contentType: number, content: Buffer) {
+  if (![10, 111, 539, 547, 573].includes(contentType)) return;
+  const fields = protobuf(content, maxWireFieldNumber);
+  if (!fields?.length) return;
+  if (contentType === 573) {
+    const raw = fields.find(field => field.number === 2 && field.data)?.data;
+    if (!raw || !isUtf8(raw)) return;
+    let payload: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(raw.toString());
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const textOf = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const objOf = (value: unknown) =>
+      value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+    const header = objOf(payload.header);
+    const cardTitle = objOf(payload.card_title);
+    const body = objOf(payload.content);
+    const collect = objOf(payload.collect_account_desc);
+    const title = stringField(fields, 1) || textOf(cardTitle?.title) || textOf(header?.title);
+    const collectDesc = collect ? [textOf(collect.title), textOf(collect.sub_title)].filter(Boolean).join(" ") : "";
+    const description = textOf(body?.title) || collectDesc;
+    const items: { title: string; value: string }[] = [];
+    for (const key of ["data_list", "info_list", "remark_list"]) {
+      const list = payload[key];
+      if (!Array.isArray(list)) continue;
+      for (const entry of list) {
+        const row = objOf(entry);
+        if (!row) continue;
+        const label = textOf(row.title);
+        const value = textOf(row.sub_title);
+        if (label || value) items.push({ title: label, value });
+      }
+    }
+    const button = objOf(payload.button);
+    const buttonList = Array.isArray(payload.button_list) ? objOf(payload.button_list[0]) : undefined;
+    const rawURL = textOf(objOf(button?.interaction)?.url) || textOf(objOf(buttonList?.interaction)?.url);
+    const url = httpURL(rawURL) ? rawURL : "";
+    if (!title && !description && !items.length) return;
+    return {
+      type: "system",
+      fields: {
+        info: {
+          title,
+          ...(description ? { description } : {}),
+          ...(items.length ? { item: items } : {}),
+          ...(url ? { url } : {}),
+        },
+      },
+    };
+  }
+  if (contentType === 539) {
+    const title = stringField(fields, 14);
+    const description = stringField(fields, 6);
+    if (!title && !description) return;
+    const amount = uintField(fields, 3);
+    const source = stringField(fields, 16);
+    return {
+      type: "system",
+      fields: {
+        info: {
+          title,
+          ...(description ? { description } : {}),
+          ...(amount !== undefined ? { amount_fen: amount } : {}),
+          ...(source ? { source } : {}),
+        },
+      },
+    };
+  }
+  if (contentType === 10) {
+    const from = stringField(fields, 1);
+    const title = stringField(fields, 3);
+    if (!from && !title) return;
+    const description = stringField(fields, 4);
+    const to = stringField(fields, 9);
+    return {
+      type: "system",
+      fields: {
+        info: {
+          title,
+          ...(description ? { description } : {}),
+          ...(from ? { from } : {}),
+          ...(to ? { to } : {}),
+        },
+      },
+    };
+  }
+  if (contentType === 547) {
+    const title = stringField(fields, 1);
+    const amount = uintField(fields, 4);
+    if (!title || amount === undefined) return;
+    return { type: "system", fields: { info: { title, amount_fen: amount } } };
+  }
+  const title = stringField(fields, 1);
+  if (!title) return;
+  const description = stringField(fields, 2);
+  return { type: "system", fields: { info: { title, ...(description ? { description } : {}) } } };
+}
+
 export function messageBody(contentType: number, content: Buffer): {
   type: string;
   text?: string;
@@ -468,6 +741,20 @@ export function messageBody(contentType: number, content: Buffer): {
     const card = sharedCard(content);
     if (card) return card;
   }
+  const weapp = weappCard(contentType, content);
+  if (weapp) return weapp;
+  const shop = shopCard(contentType, content);
+  if (shop) return shop;
+  const wedrive = wedriveFile(contentType, content);
+  if (wedrive) return wedrive;
+  const mixed = mixedMessage(contentType, content);
+  if (mixed) return mixed;
+  const record = chatRecord(contentType, content);
+  if (record) return record;
+  const news = newsNotification(contentType, content);
+  if (news) return news;
+  const notice = systemNotification(contentType, content);
+  if (notice) return notice;
   const video = protobufVideo(contentType, content);
   if (video) return video;
   const emotion = protobufEmotion(contentType, content);

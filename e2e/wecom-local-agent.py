@@ -174,22 +174,62 @@ def main():
       value.append((n&127)|128);n >>= 7
      value.append(n);return bytes(value)
     return varint(number*8+2)+varint(len(payload))+payload
+   def wire_varint(number, value):
+    def varint(n):
+     out=bytearray()
+     while n>=128:
+      out.append((n&127)|128);n >>= 7
+     out.append(n);return bytes(out)
+    return varint(number*8)+varint(value)
    source_url='https://mp.weixin.qq.com/s?__biz=fixture&mid=1&sn=fixture%2B'
    preview='https://mmbiz.qpic.cn/sz_mmbiz_jpg/'+('p'*120)+'/0?wx_fmt=jpeg'
    heading=wire(3,'分享的原文标题'.encode())
    thumb=wire(7,wire(1,preview.encode()))
    article_link=wire(1,source_url.encode())
-   def card_fields(label,payload):
-    record=insert(payload,typ=13,own=True,client_id=label)
+   def card_fields(label,payload,typ=13):
+    record=insert(payload,typ=typ,own=True,client_id=label)
     wait(lambda:any(m['local_id']==record for m in contexts()),label)
     return next(m for m in contexts() if m['local_id']==record)
    forwarded=card_fields('native-article',article_link+heading+thumb)
+   external_url='https://x.com/fixture/status/1/photo/1?s=12'
+   external_desc='测试外部摘要第一行\n\n测试外部摘要第二行'
+   external_card=card_fields('native-external-link',wire(1,external_url.encode())+wire(2,preview.encode())+wire(3,b'')+wire(4,external_desc.encode()))
    feed_url='https://channels.weixin.qq.com/finder-preview/pages/feed?eid=export%2Ffixture&token=0'
    feed=card_fields('native-channels',wire(1,feed_url.encode())+wire(2,preview.encode())+wire(3,'[视频号]测试视频\n完整说明'.encode())+wire(4,'测试作者'.encode()))
+   weapp_card=card_fields('native-weapp',wire(107,wire(1,b'gh_fixture@app')+wire(7,'测试小程序卡片'.encode())+wire(8,'测试小程序说明'.encode())+wire(10,'企业微盘'.encode())),typ=78)
+   shop_url='https://channels.weixin.qq.com/shop?productId=1'
+   shop_card=card_fields('native-shop',wire(8,preview.encode())+wire(9,'测试课程'.encode())+wire(13,'测试店铺'.encode())+wire(50,wire(2,shop_url.encode())),typ=597)
+   wedrive_url='https://drive.weixin.qq.com/s?k=fixture'
+   wedrive_card=card_fields('native-wedrive',wire(2,'演示.mp4'.encode())+wire(34,wire(2,wire(1,wedrive_url.encode())+wire(2,preview.encode())+wire(3,'演示.mp4'.encode())+wire(4,b'7 MB'))),typ=221)
+   mixed_md5='7e893afe11d2797faf2284bfb245aed8'
+   mixed_img=wire(1,wire_varint(5,14)+wire(103,wire_varint(4,12345)+wire(10,mixed_md5.encode())))
+   mixed_txt=wire(1,wire_varint(5,2)+wire(101,base.native_proto('看看这个图片')))
+   mixed_card=card_fields('native-mixed',mixed_img+mixed_txt,typ=123)
+   record_item=wire(1,wire_varint(2,1788573901)+wire_varint(5,2)+wire(6,'测试成员'.encode())+wire(101,base.native_proto('转发文本内容')))
+   record_card=card_fields('native-chatrecord',record_item+wire(2,b'Group Chat History'),typ=4)
+   news_url='https://work.weixin.qq.com/nl/act/p/fixture'
+   news_card=card_fields('native-news',wire(1,wire(1,'版本更新'.encode())+wire(2,preview.encode())+wire(3,'新功能说明'.encode())+wire(5,news_url.encode())),typ=31)
+   live_url='https://open.work.weixin.qq.com/live_subscribe?roomid=1'
+   live_card=card_fields('native-live',wire(4,wire(1,'功能讲解'.encode())+wire(2,'联合发布'.encode())+wire(3,preview.encode())+wire(4,live_url.encode())),typ=676)
+   stats_json=json.dumps({'header':{'title':'联系客户统计 12.2'},'content':{'title':'总客户18位，新增客户1位，收款0元'},'info_list':[{'title':'高意向客户','sub_title':'2'}],'button':{'interaction':{'url':news_url}}},ensure_ascii=False).encode()
+   stats_card=card_fields('native-stats',wire(1,'联系客户统计 12.2'.encode())+wire(2,stats_json),typ=573)
+   collect_card=card_fields('native-collect',wire_varint(3,100)+wire(6,'今日我收款2笔，共2.00元'.encode())+wire(14,'收款通知：你已收款1.00元'.encode())+wire(16,'收款单'.encode()),typ=539)
+   mail_notice=card_fields('native-mail-notice',wire(1,b'noreply@example.invalid')+wire(3,'账户验证'.encode())+wire(4,'请验证邮箱'.encode())+wire(9,b'user@example.invalid'),typ=10)
+   refund_notice=card_fields('native-refund',wire(1,'已成功退款'.encode())+wire_varint(4,28800),typ=547)
+   perm_notice=card_fields('native-perm',wire(1,'管理员已配置权限'.encode())+wire(2,'可使用客户群工具'.encode()),typ=111)
    check('Channels card keeps the original preview link, author and multiline description',feed['msgtype']=='sphfeed' and feed['sphfeed']=={'sph_name':'测试作者','feed_desc':'[视频号]测试视频\n完整说明'} and feed['link']['link_url']==feed_url and feed['link']['image_url']==preview and 'text' not in feed)
    check('native forwarded link exposes its exact original URL and title without synthetic text',forwarded['msgtype']=='link' and forwarded['action']=='send' and forwarded['link']=={'title':'分享的原文标题','description':'','link_url':source_url,'image_url':preview} and 'text' not in forwarded and 'media_status' not in forwarded)
+   check('native external link with field 2 cover exposes its exact original URL and multiline description',external_card['msgtype']=='link' and external_card['action']=='send' and external_card['link']=={'title':'','description':external_desc,'link_url':external_url,'image_url':preview} and 'text' not in external_card and 'media_status' not in external_card)
+   check('weapp card exposes official weapp fields without synthetic text',weapp_card['msgtype']=='weapp' and weapp_card['weapp']=={'title':'测试小程序卡片','description':'测试小程序说明','username':'gh_fixture@app','displayname':'企业微盘'} and 'text' not in weapp_card and 'media_status' not in weapp_card)
+   check('shop card and wedrive card expose link fields without synthetic text',shop_card['msgtype']=='link' and shop_card['link']=={'title':'测试课程','description':'测试店铺','link_url':shop_url,'image_url':preview} and wedrive_card['msgtype']=='link' and wedrive_card['link']=={'title':'演示.mp4','description':'7 MB','link_url':wedrive_url,'image_url':preview} and 'text' not in shop_card and 'text' not in wedrive_card)
+   check('mixed message exposes ordered image and text items without top-level text',mixed_card['msgtype']=='mixed' and mixed_card['mixed']=={'item':[{'type':'image','content':json.dumps({'md5sum':mixed_md5,'filesize':12345},separators=(',',':'))},{'type':'text','content':json.dumps({'content':'看看这个图片'},ensure_ascii=False,separators=(',',':'))}]} and 'text' not in mixed_card)
+   check('chatrecord exposes title and nested text item without top-level text',record_card['msgtype']=='chatrecord' and record_card['chatrecord']=={'title':'Group Chat History','item':[{'type':'ChatRecordText','msgtime':1788573901,'content':json.dumps({'content':'转发文本内容'},ensure_ascii=False,separators=(',',':')),'from_chatroom':False}]} and 'text' not in record_card)
+   check('official news and live pushes expose info.item without top-level text',news_card['msgtype']=='news' and news_card['info']=={'item':[{'title':'版本更新','description':'新功能说明','url':news_url,'picurl':preview}]} and live_card['msgtype']=='news' and live_card['info']=={'item':[{'title':'功能讲解','description':'联合发布','url':live_url,'picurl':preview}]} and 'text' not in news_card and 'text' not in live_card)
+   check('system notifications expose structured info without synthetic text',stats_card['msgtype']=='system' and stats_card['info']=={'title':'联系客户统计 12.2','description':'总客户18位，新增客户1位，收款0元','item':[{'title':'高意向客户','value':'2'}],'url':news_url} and collect_card['msgtype']=='system' and collect_card['info']=={'title':'收款通知：你已收款1.00元','description':'今日我收款2笔，共2.00元','amount_fen':100,'source':'收款单'} and mail_notice['msgtype']=='system' and mail_notice['info']=={'title':'账户验证','description':'请验证邮箱','from':'noreply@example.invalid','to':'user@example.invalid'} and refund_notice['msgtype']=='system' and refund_notice['info']=={'title':'已成功退款','amount_fen':28800} and perm_notice['msgtype']=='system' and perm_notice['info']=={'title':'管理员已配置权限','description':'可使用客户群工具'} and all('text' not in row and 'media_status' not in row for row in (stats_card,collect_card,mail_notice,refund_notice,perm_notice)))
    request=insert('收藏引用文章',extra=quote('native-article'))
    wait(lambda:completed(request) and echoed('自动回复 '+source_url),'Agent follows reply_to to the native article URL')
+   request=insert('收藏引用文章',extra=quote('native-external-link'))
+   wait(lambda:completed(request) and echoed('自动回复 '+external_url),'Agent follows reply_to to the native external link URL')
    for label,payload in [('preview only',heading+thumb),('preview as target',wire(1,preview.encode())+heading),('ambiguous target',article_link+wire(1,b'https://example.org/other')+thumb),('invalid target',wire(1,b'javascript:alert(1)')+thumb)]:
     partial=card_fields(label,payload)
     check(label+' omits text and exposes only preview image without article link',partial['msgtype']=='link' and partial['link']['link_url']=='' and partial['link']['image_url']==preview and 'text' not in partial and 'media_status' not in partial)
