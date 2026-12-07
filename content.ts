@@ -166,7 +166,11 @@ export function directRoomPeer(room: string, account: string) {
 }
 
 export function isSystemRoom(room: string) {
-  return room === "MAIL" || /^Y:\d+$/.test(room);
+  return room === "MAIL" || systemAppID(room) !== undefined;
+}
+
+export function systemAppID(room: string) {
+  return /^Y:(\d+)$/.exec(room)?.[1];
 }
 
 export function conversationType(room: string, account: string): string {

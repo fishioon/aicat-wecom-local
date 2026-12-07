@@ -154,7 +154,16 @@ def main():
         check('a Room whose conversation name cannot be resolved is not sent and the script is not executed',unknown.get('status')!='sent' and len(submitted())==before and submitted()[-1]['searchName']=='ai.唯一测试会话')
         insert('',room='MAIL',typ=10,raw=b'\x0a\x17noreply@example.invalid\x1a\x0c\xe8\xb4\xa6\xe6\x88\xb7\xe9\xaa\x8c\xe8\xaf\x81')
         insert('',room='Y:10115',typ=539,raw=b'\x18\x64\x72\x16\xe6\x94\xb6\xe6\xac\xbe\xe9\x80\x9a\xe7\x9f\xa5\xef\xbc\x9a1.00\xe5\x85\x83')
+        insert('',room='Y:10291',typ=539,raw=b'\x72\x07Receipt')
         wait(lambda:fixture.room_of(port,'MAIL') and fixture.room_of(port,'Y:10115'),'system notification rooms admitted')
+        wait(lambda:(fixture.room_of(port,'Y:10115') or {}).get('displayName')=='对外收款'
+             and (fixture.room_of(port,'Y:10291') or {}).get('displayName')=='应用通知 · 10291',
+             'app Rooms use platform names with a notification label fallback')
+        for conversation in ('Y:10115', 'Y:10291'):
+            summary = fixture.room_of(port, conversation)
+            details = fixture.http_json(port, '/api/rooms/' + summary['id'])
+            assert details['conversation'] == conversation and details['displayName'] == summary['displayName']
+        check('app Room list and details show the platform name or notification label and retain the application IDs')
         mail_msg=next(m for m in contexts() if m['roomid']=='MAIL')
         pay_msg=next(m for m in contexts() if m['roomid']=='Y:10115')
         check('MAIL and Y:<id> are admitted as read-only system rooms with structured info',mail_msg['room_type']=='system' and mail_msg['msgtype']=='system' and mail_msg['info']['title']=='账户验证' and pay_msg['room_type']=='system' and pay_msg['msgtype']=='system' and pay_msg['info']['amount_fen']==100)

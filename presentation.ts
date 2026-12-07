@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Database } from "bun:sqlite";
-import { directRoomPeer, isGroupRoom } from "./content";
+import { directRoomPeer, isGroupRoom, systemAppID } from "./content";
 import { colleagueRemarkSQL, externalRemarkSQL } from "./room-remarks";
 import { openDatabase } from "./sqlite";
 import type { LocalConfig } from "./source";
@@ -24,13 +24,17 @@ function rows(db: Database | undefined, sql: string, ...args: (string | bigint)[
 export class PresentationReader {
   private signature = "";
   private cached: Presentation[] = [];
+  private profilesSignature = "";
+  private byRoom = new Map<string, { senders: string; value: Presentation }>();
   constructor(private config: LocalConfig) {}
   read(messages: Database): Presentation[] {
     const files = ["message.db", "user.db", "session.db", "user_extend.db"].flatMap(name => [name, name + "-wal"]);
-    const signature = JSON.stringify(files.map(name => {
+    const stamps = files.map(name => {
       try { const s = fs.statSync(path.join(this.config.dataDir, name), { bigint: true }); return `${s.ino}:${s.size}:${s.mtimeNs}`; }
       catch { return ""; }
-    }));
+    });
+    const signature = JSON.stringify(stamps);
+    const profilesSignature = JSON.stringify(stamps.slice(2));
     if (signature === this.signature) return this.cached;
     const opened: Database[] = [];
     const open = (name: string) => {
@@ -48,14 +52,36 @@ export class PresentationReader {
         return { name: text(colleague?.remark_name) || text(external?.real_remarks) || text(external?.remarks) || text(user?.name) || text(user?.english_name) || text(robot?.name), avatar: avatar(user?.avator_url || robot?.head_url) };
       };
       const result: Presentation[] = [];
-      for (const item of rows(messages, "SELECT DISTINCT conversation_id AS id FROM message_table LIMIT 5000")) {
+      const next = new Map<string, { senders: string; value: Presentation }>();
+      const rooms = rows(messages, "SELECT DISTINCT conversation_id AS id FROM message_table LIMIT 5000");
+      const sendersByRoom = new Map<string, Set<string>>(rooms.map(({ id }) => [id, new Set()]));
+      const recent = messages.query<{ room: string; sender: bigint }, []>(`
+        SELECT conversation_id AS room, sender_id AS sender FROM message_table
+        WHERE sender_id > 0 ORDER BY message_id DESC
+      `);
+      let remaining = sendersByRoom.size;
+      for (const row of recent.iterate()) {
+        const ids = sendersByRoom.get(row.room);
+        if (!ids || ids.size === 64) continue;
+        ids.add(String(row.sender));
+        if (ids.size === 64 && --remaining === 0) break;
+      }
+      for (const item of rooms) {
         if (typeof item.id !== "string" || !item.id || Buffer.byteLength(item.id) > 256 || /[\x00\r\n]/.test(item.id)) continue;
         const roomid = item.id;
+        const recentSenders = Array.from(sendersByRoom.get(roomid) ?? []);
+        const senders = JSON.stringify(recentSenders);
+        const previous = this.byRoom.get(roomid);
+        if (profilesSignature === this.profilesSignature && previous?.senders === senders) {
+          next.set(roomid, previous);
+          result.push(previous.value);
+          continue;
+        }
         const session = rows(sessions, "SELECT name,personal_room_avatar_url FROM conversation_table WHERE id=?", roomid)[0];
         const peer = directRoomPeer(roomid, this.config.accountId);
         const members: Record<string, Person> = {};
         const ids = new Set<string>([this.config.accountId, ...(peer ? [peer] : [])]);
-        for (const row of rows(messages, "SELECT sender_id FROM message_table WHERE conversation_id=? AND sender_id>0 GROUP BY sender_id ORDER BY MAX(message_id) DESC LIMIT 64", roomid)) ids.add(String(row.sender_id));
+        for (const sender of recentSenders) ids.add(sender);
         for (const row of rows(sessions, "SELECT user_id,nick_name FROM conversation_user_table WHERE conversation_id=? LIMIT 128", roomid)) ids.add(String(row.user_id));
         for (const id of ids) {
           const value = person(id);
@@ -65,9 +91,16 @@ export class PresentationReader {
         }
         while (Buffer.byteLength(JSON.stringify(members)) > 200 * 1024) delete members[Object.keys(members).at(-1)!];
         const group = isGroupRoom(roomid);
-        const fallback = Object.entries(members).filter(([id,p]) => id !== this.config.accountId && p.name).slice(0,3).map(([,p]) => p.name).join("、");
-        result.push({ roomid, name: (peer ? members[peer]?.name : text(session?.name)) || text(session?.name) || (group ? fallback : ""), avatar: avatar(session?.personal_room_avatar_url) || (peer ? members[peer]?.avatar : "") || "", kind: peer ? "direct" : group ? "group" : "system", members });
+        const appID = systemAppID(roomid);
+        const fallback = group
+          ? Object.entries(members).filter(([id,p]) => id !== this.config.accountId && p.name).slice(0,3).map(([,p]) => p.name).join("、")
+          : appID ? `应用通知 · ${appID}` : "";
+        const value = { roomid, name: (peer ? members[peer]?.name : "") || text(session?.name) || fallback, avatar: avatar(session?.personal_room_avatar_url) || (peer ? members[peer]?.avatar : "") || "", kind: peer ? "direct" : group ? "group" : "system", members };
+        result.push(value);
+        next.set(roomid, { senders, value });
       }
+      this.byRoom = next;
+      this.profilesSignature = profilesSignature;
       this.signature = signature;
       this.cached = result;
       return result;

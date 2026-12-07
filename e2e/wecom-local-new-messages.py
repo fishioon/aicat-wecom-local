@@ -55,6 +55,10 @@ def main():
     def messages():
         return [json.loads(line) for file in home.glob('rooms/*/context/messages.log') for line in file.read_text().splitlines()]
 
+    def reader_statuses():
+        return [event['phase'] for event in fixture.runtime_events(root / f'serve-{run}.log', 'message channel status')
+                if event.get('channel') == 'wecom-local']
+
     def wait(check):
         end = time.monotonic() + 25
         while time.monotonic() < end:
@@ -87,9 +91,26 @@ def main():
         time.sleep(1.2)
         assert messages() == []
         report['checks'].append('First open saves latest cursor and anchor; historical messages and conversationless type 675 records do not enter Rooms or block polling')
+        idle_statuses = reader_statuses()
+        assert idle_statuses[-1] == 'connected'
+        time.sleep(2.2)
+        assert reader_statuses() == idle_statuses
+        report['checks'].append('Idle polls do not repeat the connected status')
+
+        source = 'aicat-channel://wecom-local/' + identity
+        room_id = hashlib.sha256(('wecom-local\0' + source + '\0' + room).encode()).hexdigest()
+        blocked_log = home / 'rooms' / room_id / 'context/messages.log'
+        blocked_log.mkdir(parents=True)
         insert(3, room, '运行中的新消息')
         fixture.publish(db_path, target)
+        wait(lambda: len(fixture.runtime_events(root / f'serve-{run}.log', 'room publish failed')) >= 2)
+        assert reader_statuses()[len(idle_statuses):] == ['error']
+        assert position() == '2'
+        blocked_log.rmdir()
         wait(lambda: position() == '3')
+        wait(lambda: reader_statuses()[-1] == 'connected')
+        assert reader_statuses()[len(idle_statuses):] == ['error', 'connected']
+        report['checks'].append('Repeated Room write failures report once and report recovery after delivery succeeds')
         assert len(messages()) == 1 and messages()[0]['text']['content'] == '运行中的新消息'
         report['checks'].append('Real encrypted WAL new message reaches Room and advances cursor after persistence')
         stop()

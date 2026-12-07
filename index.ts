@@ -40,6 +40,13 @@ export function createChannel(api: API) {
   const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
   const presentations=new Map<string,string>();
   let presented: Presentation[] | undefined;
+  const publishedRooms = new WeakSet<Presentation>();
+  let lastStatus: { phase: "connected" | "error"; error: string } | undefined;
+  function reportStatus(phase: "connected" | "error", error: string) {
+    if (closed || (lastStatus?.phase === phase && lastStatus.error === error)) return;
+    api.status(phase, error);
+    lastStatus = { phase, error };
+  }
   function store(file: string, value: unknown) {
     const temp=file+".next",fd=fs.openSync(temp,"w",0o600);
     try {fs.writeFileSync(fd,JSON.stringify(value));fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
@@ -68,6 +75,7 @@ export function createChannel(api: API) {
       const rows=source.updates(cursor);
       const current = api.updateRoom ? source.presentations() : undefined;
       const changed = current && current !== presented ? current
+        .filter(presentation => !publishedRooms.has(presentation))
         .map(presentation => ({ presentation, signature: JSON.stringify(presentation) }))
         .filter(({ presentation, signature }) => presentations.get(presentation.roomid) !== signature) : [];
       const { admitted, senderRemarks, identities } = readRoomRemarks(local, [
@@ -78,9 +86,9 @@ export function createChannel(api: API) {
         if(!admitted.has(presentation.roomid)) continue;
         await api.updateRoom(presentation);
         presentations.set(presentation.roomid,signature);
+        publishedRooms.add(presentation);
       }
       presented = current;
-      api.status("connected", profileIssue);
       if (closed) return;
       const messages = [];
       for (const row of rows) {
@@ -103,8 +111,9 @@ export function createChannel(api: API) {
         cursor = next;
         delay = 10;
       }
+      reportStatus("connected", profileIssue);
     } catch(error) {
-      if(!closed) api.status("error",error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "LOCAL_DATABASE_READ_FAILED");
+      reportStatus("error", error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "LOCAL_DATABASE_READ_FAILED");
     }
     if(!closed) timer=setTimeout(()=>{polling=poll();},delay);
   }

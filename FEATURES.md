@@ -21,7 +21,7 @@
 - 从企微邮箱转发到聊天的邮件以 `msgtype: "link"` 进入 Room。原生文件消息从 `MailCardExtension` 读取主题、摘要和转发地址，网页版邮件卡片保留原始读信链接或跳转链接。插件通过 `link.title`、`link.description`、`link.link_url`、`link.image_url` 提交这些字段，并省略 `text` 与 `media_status`。原生卡片缺少转发地址时，`link_url` 字段留空。
 
 - SQLite3MC 2.7.0 使用未修改的上游锁定源码与摘要构建，Bun 通过宿主提供的应用共享库加载，并在真实用户目录下检查客户端数据。Base64 解码后的16字节经 PRAGMA hexkey，aes128cbc legacy=0；数据库只读/query_only，WAL 可见性和提交边界由库处理，不生成明文数据库。
-- 首次连接从当前最新 message_id 开始，不导入历史；已有游标按上次保存的 message_id 持续增量补读新消息。每轮按序读取最多 500 行，筛选后一次调用 API 3 的 `publish(messages)`。整批成功后保存本轮末行游标，全部被筛掉时直接保存。写入失败时游标保持原位，下轮重读。部分落盘或回执丢失时，重读可能产生重复记录。
+- 首次连接从当前最新 message_id 开始，不导入历史；已有游标按上次保存的 message_id 持续增量补读新消息。每轮按序读取最多 500 行，筛选后一次调用 API 3 的 `publish(messages)`。整批成功后保存本轮末行游标，全部被筛掉时直接保存。写入失败时游标保持原位，下轮重读。部分落盘或回执丢失时，重读可能产生重复记录。读取状态只在状态或错误详情变化时上报，恢复正常须等本轮读取及交付成功。
 - 筛选按 Room ID 找到私聊对方。外部联系人以 `external_user_relation_v3` 中的关系记录为准，优先使用 `real_remarks`，否则使用 `remarks`。员工的 `user_table.corp_id` 必须与当前账号的有效企业 ID 一致，且 `pb_content` 包含非空原生 `userid`。未匹配的会话推进游标而跳过提交。身份或备注修改只影响之后读取的记录，已跳过的消息不会回补。读取身份资料失败时保留游标，等资料可读后继续。
 - state/wecom-local/<账号槽摘要>/ 下保存 v2 cursor 和 automation 基线，启动时清理旧版本状态文件；各文件另按账号和目录身份区分。
 - local_id/server_id/sequence/发送者为字符串，保留64位精度。消息解析已识别的文本、内置表情与提及分段（含企微内部提及与外部群微信侧提及），未知格式不猜测正文。图片和语音可结合 `content_type` 与媒体封装识别类型，提取可用的 MD5；外部微信图片（`content_type: 101`）从 protobuf 字段 `4/10/26` 解析 `filesize`、`md5sum` 与预览图 URL 的 MD5，优先查 `Caches/Images/<月份>/<md5sum>_HD` 并在缺失时回退 `Caches/Images/<月份>/<urlMD5>`；自定义与外部表情消息（`content_type: 29`）以 `msgtype: "emotion"` 入站，从 protobuf 字段 `4/6/7/8` 解析 `imagesize`、`md5sum`、`width`、`height`，按 `md5sum` 与字段 `1` URL 的 MD5 生成 `emotion.media_id`；原生文件与外部微信文件消息（`content_type: 15/16/102`）从 protobuf 字段 `2/4/10` 解析 `filename`、`fileext`、`filesize`、`md5sum` 并生成 `file.media_id`；聊天视频消息（`content_type: 23/103`）从 protobuf 字段 `3/4/9` 解析 `filesize`、`play_length`、`md5sum`，原生视频（`23`）按字段 `2` 的 MD5、外部视频（`103`）按字段 `9` 生成 `video.media_id`。图片、表情、文件与视频入站均提交元数据，`media_id` 使用消息月份和缓存目录键。插件声明取图、取表情、取文件与取视频均需要渠道会话 ID，调用上限为 20 秒。按需拉取先查当前企微账号对应月份的 `Caches/Images`、`Caches/Emotions`、`Caches/Files` 或 `Caches/Videos` 缓存，未命中时尝试打开对应会话一次，再每隔 500 毫秒查缓存，最多等待 12 秒。会话忙或打开失败时也继续等缓存。同一会话中同一资源的并发请求共用一次打开和等待，结束后清除内存记录。后续主动查询可以重新尝试。表情文件按实际文件头修正图片扩展名；已下载完成的文件与视频保留缓存中的完整文件名。
@@ -59,6 +59,6 @@ npm run e2e -- --aicat ../aicat --only wecom-local-ui
 
 ## 会话展示信息
 
-插件读取本地 `user.db`、`session.db` 与可用的 `user_extend.db`，输出联系人名称/备注、群名/群昵称、头像地址及成员展示信息。通过通用 `api.updateRoom` 同步给 aicat，和消息采集游标分开；改名不重放历史、不触发 Agent、不覆盖 Room 自定义名称。只读取展示所需字段，不输出通讯录里的电话或邮箱。可选资料库缺失或读取失败保留上次结果，消息库仍按原流程读取；缺少头像由宿主使用默认图标。
+插件读取本地 `user.db`、`session.db` 与可用的 `user_extend.db`，输出联系人名称/备注、群名/群昵称、头像地址及成员展示信息。企微应用通知优先使用 `session.db` 的会话名称，缺失时显示 `应用通知 · <编号>`。展示信息通过通用 `api.updateRoom` 同步给 aicat，和消息采集游标分开。改名不重放历史或触发 Agent。只读取展示所需字段，不输出通讯录里的电话或邮箱。可选资料库缺失或读取失败保留上次结果，消息库仍按原流程读取；缺少头像由宿主使用默认图标。
 
 `python3 e2e/run.py --aicat ../aicat --only wecom-local-agent` 验证加密资料库到 Room、仅展示更新不触发任务，以及消息→Room→Agent→显式 HTTP MCP→发送脚本→数据库回流的完整链路。`--only wecom-local-ui` 额外验证真实包安装、名称与成员信息同步及消息页 Room 列表。平台、头像与 Codex 使用夹具，不代表真实发送或原生桌面验收。
