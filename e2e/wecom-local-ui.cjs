@@ -111,8 +111,9 @@ async function main() {
     await page.route("https://avatars.fixture.test/**", route => route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")}));
     await page.goto(url.href);
     await page.locator("#nav-extensions").click();
-    await page.locator("#extension-wecom-local").click();
-    assert.equal(await page.locator("#extension-wecom").count(),1);
+    await page.locator("#extensions-all").click();
+    assert.equal(await page.locator("#directory-extension-wecom").count(),1);
+    await page.locator("#directory-extension-wecom-local").click();
     await page.locator("#extension-install").click();
     await wait(async()=> (await rpc("State")).extensions.find(x=>x.id==="wecom-local").installed);
     await page.locator("#native-channel-settings").waitFor();

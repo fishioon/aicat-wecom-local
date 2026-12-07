@@ -347,7 +347,7 @@ def main():
         wait(lambda: (home / 'state/wecom-local/host.lock').exists(), 'local reader starts')
         pending_file = home / 'state/wecom-local/unconfirmed.json'
         log = root / ('serve-' + str(run) + '.log')
-        wait(lambda: any(row.get('count') == '4' and other_room in row.get('error', '')
+        wait(lambda: any(row.get('count') == '4' and str(broken_context) in row.get('error', '')
                          for row in runtime_events(log, 'room publish failed')), 'Room write failure logged with message and Room')
         check('failed publish leaves the cursor before the first row and stops the batch',
               cursor().get('position') == '0' and not messages(other_room) and not messages(direct_room))
