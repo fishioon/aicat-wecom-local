@@ -89,7 +89,7 @@ def main():
 
     try:
         probe = "import {Source} from " + json.dumps(str(Path('source.ts').resolve())) + "; const s = new Source(await Bun.stdin.json()); try {s.refresh(); const db=s['db']; db.exec('BEGIN'); const row=db.query('SELECT COUNT(*) AS count,COALESCE(MAX(message_id),0) AS max FROM message_table').get(); console.log(JSON.stringify({count:String(row.count),max:String(row.max)})); db.exec('ROLLBACK');} finally {s.close();}"
-        result = subprocess.run([str(runtime / 'bun'), '-e', probe], env={**os.environ,'AICAT_SQLITE3MC_LIBRARY':str(runtime/'sqlite3mc/libsqlite3mc.dylib')}, input=json.dumps({**local, 'key': key}).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45)
+        result = subprocess.run([str(runtime / 'bun'), '-e', probe], input=json.dumps({**local, 'key': key}).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45)
         if result.returncode:
             raise AssertionError('stock SQLite3MC real database validation failed')
         baseline = json.loads(result.stdout)

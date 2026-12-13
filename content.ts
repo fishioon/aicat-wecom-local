@@ -1,12 +1,13 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { transferMedia } from "./media";
+import { imageMediaID } from "./image-cache";
 
 function classify(type: number): string {
   if ([0, 2, 6, 1001, 1002, 1003, 1006].includes(type)) return "text";
   if ([7, 101].includes(type)) return "image";
   if (type === 29) return "emotion";
-  if (type === 14) return "voice";
+  if (type === 14) return "image";
   if ([15, 16, 102].includes(type)) return "file";
   if ([23, 103].includes(type)) return "video";
   if (type === 40) return "voip";
@@ -406,8 +407,8 @@ function sharedCard(content: Buffer) {
     const ids = target.searchParams.getAll("eid");
     const description = one(fields, 3);
     const author = text(one(fields, 4));
-    if (ids.length !== 1 || !/^export\/\S+$/.test(ids[0]) || !author || !description || !isUtf8(description)) return;
-    const feedDesc = description.toString().trim();
+    if (ids.length !== 1 || !/^export\/\S+$/.test(ids[0])) return;
+    const feedDesc = description && isUtf8(description) ? description.toString().trim() : "";
     const cover = text(one(fields, 2));
     return {
       type: "sphfeed",
@@ -428,9 +429,8 @@ function sharedCard(content: Buffer) {
     /\.(png|jpe?g|gif|webp|avif)$/i.test(target.pathname)
   );
   const imageURL = http(cover) ? cover : http(icon) ? icon : imageTarget ? raw : "";
-  const isArticle = target?.hostname === "mp.weixin.qq.com" && /^\/s(?:\/|$)/.test(target.pathname);
-  if (!isArticle && !imageURL) return;
-  const linkURL = target && !imageTarget && raw !== imageURL ? raw : "";
+  if (!target && !imageURL) return;
+  const linkURL = target ? raw : "";
   const title = text(one(fields, 3));
   const description = text(one(fields, 4));
   return {
@@ -450,15 +450,13 @@ function payment(contentType: number, content: Buffer) {
   };
   if (contentType === 26) {
     const wish = one(2)?.data;
-    const notice = one(11)?.data;
-    if (!wish || !isUtf8(wish) || !notice || !isUtf8(notice)) return;
-    if (/[\x00-\x1f\x7f]/.test(wish.toString()) || !notice.toString().endsWith("的红包，请进入手机版企业微信领取")) return;
+    if (!wish || !isUtf8(wish) || /[\x00-\x1f\x7f]/.test(wish.toString())) return;
     return { type: "redpacket", fields: { redpacket: { wish: wish.toString() } } };
   }
   const state = one(3)?.value;
   const amount = one(11)?.value;
-  const pending = contentType === 588 && state === 1n && one(100)?.data?.toString() === "[转账]请收款";
-  const received = contentType === 589 && state === 2n && one(101)?.data?.toString() === "[转账]已收款";
+  const pending = contentType === 588 && state === 1n;
+  const received = contentType === 589 && state === 2n;
   if ((!pending && !received) || amount === undefined || amount > BigInt(Number.MAX_SAFE_INTEGER)) return;
   return {
     type: "transfer",
@@ -538,57 +536,55 @@ function wedriveFile(contentType: number, content: Buffer) {
   };
 }
 
-function nestedEntryContent(entry: ProtoField[]): { kind: "text" | "image"; content: string } | undefined {
-  const subType = entry.find(field => field.number === 5)?.value;
-  if (subType === 2n) {
-    const raw = entry.find(field => field.number === 101 && field.data)?.data;
-    const seg = raw && textSegments(raw);
-    if (seg?.text) return { kind: "text", content: JSON.stringify({ content: seg.text }) };
-  } else if (subType === 14n) {
-    const raw = entry.find(field => field.number === 103 && field.data)?.data;
-    const img = raw && protobuf(raw, maxWireFieldNumber);
-    const md5 = img ? stringField(img, 10).toLowerCase() : "";
-    if (/^[a-f0-9]{32}$/.test(md5)) {
-      return { kind: "image", content: JSON.stringify({ md5sum: md5, filesize: uintField(img!, 4) ?? 0 }) };
-    }
-  }
+type ParseContext = { millis?: number; depth: number };
+export type MessageBody = {
+  type: string;
+  text?: string;
+  fields: Record<string, unknown>;
+  segments?: ReturnType<typeof textSegments>;
+  mediaKey?: string;
+};
+
+function unparsed(contentType: number, content: Buffer): MessageBody {
+  return { type: "unknown", fields: { info: { content_type: contentType, raw_content: content.toString("base64") } } };
 }
 
-function mixedMessage(contentType: number, content: Buffer) {
-  if (contentType !== 123) return;
+function nestedMessages(contentType: number, content: Buffer, context: ParseContext): MessageBody | undefined {
+  if (![4, 123, 673].includes(contentType)) return;
   const fields = protobuf(content, maxWireFieldNumber);
-  if (!fields?.length) return;
-  const items: { type: string; content: string }[] = [];
+  if (!fields) return unparsed(contentType, content);
+  const items = [];
   for (const field of fields) {
-    if (field.number !== 1 || !field.data) continue;
-    const entry = protobuf(field.data, maxWireFieldNumber);
-    const parsed = entry && nestedEntryContent(entry);
-    if (parsed) items.push({ type: parsed.kind, content: parsed.content });
-  }
-  if (!items.length) return;
-  return { type: "mixed", fields: { mixed: { item: items } } };
-}
-
-function chatRecord(contentType: number, content: Buffer) {
-  if (contentType !== 4) return;
-  const fields = protobuf(content, maxWireFieldNumber);
-  if (!fields?.length) return;
-  const title = stringField(fields, 2);
-  const items: { type: string; msgtime: number; content: string; from_chatroom: boolean }[] = [];
-  for (const field of fields) {
-    if (field.number !== 1 || !field.data) continue;
-    const entry = protobuf(field.data, maxWireFieldNumber);
-    const parsed = entry && nestedEntryContent(entry);
-    if (!parsed || !entry) continue;
+    if (field.number !== 1) continue;
+    const entry = field.data && protobuf(field.data, maxWireFieldNumber);
+    const subType = entry ? uintField(entry, 5) : undefined;
+    const payloads = entry?.filter(value => value.number >= 100 && value.number < 200 && value.data);
+    const payload = payloads?.length === 1 ? payloads[0].data : undefined;
+    const msgtime = entry ? uintField(entry, 2) ?? 0 : 0;
+    const body = subType !== undefined && payload
+      ? messageBody(subType, payload, { millis: context.millis, depth: context.depth + 1 })
+      : unparsed(subType ?? -1, field.data ?? Buffer.alloc(0));
+    const data = body.type === "text" ? { content: body.text ?? "" }
+      : body.fields[body.type] ?? body.fields.info ?? {};
     items.push({
-      type: parsed.kind === "text" ? "ChatRecordText" : "ChatRecordImage",
-      msgtime: uintField(entry, 2) ?? 0,
-      content: parsed.content,
-      from_chatroom: false,
+      type: contentType === 4 ? "ChatRecord" + body.type[0].toUpperCase() + body.type.slice(1) : body.type,
+      ...(contentType === 4 && msgtime ? { msgtime } : {}),
+      content: JSON.stringify(data),
     });
   }
-  if (!items.length) return;
-  return { type: "chatrecord", fields: { chatrecord: { title, item: items } } };
+  if (!items.length) return unparsed(contentType, content);
+  const type = contentType === 4 ? "chatrecord" : "mixed";
+  return { type, fields: {
+    [type]: { ...(type === "chatrecord" ? { title: stringField(fields, 2) } : {}), item: items },
+  } };
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function object(value: unknown): Record<string, unknown> {
+  return isObject(value) ? value : {};
 }
 
 function newsNotification(contentType: number, content: Buffer) {
@@ -596,16 +592,16 @@ function newsNotification(contentType: number, content: Buffer) {
   const fields = protobuf(content, maxWireFieldNumber);
   if (!fields?.length) return;
   if (contentType === 31) {
-    const items: { title: string; description: string; url: string; picurl: string }[] = [];
+    const items = [];
     for (const field of fields) {
-      if (field.number !== 1 || !field.data) continue;
-      const card = protobuf(field.data, maxWireFieldNumber);
-      if (!card) continue;
-      const title = stringField(card, 1);
-      const url = stringField(card, 5) || stringField(card, 6);
-      if (!title || !httpURL(url)) continue;
-      const pic = stringField(card, 2);
-      items.push({ title, description: stringField(card, 3), url, picurl: httpURL(pic) ? pic : "" });
+      if (field.number !== 1) continue;
+      const card = field.data && protobuf(field.data, maxWireFieldNumber);
+      const title = card ? stringField(card, 1) : "";
+      const description = card ? stringField(card, 3) : "";
+      const url = card ? stringField(card, 5) || stringField(card, 6) : "";
+      const pic = card ? stringField(card, 2) : "";
+      if (!card) return unparsed(contentType, content);
+      items.push({ title, description, url: httpURL(url) ? url : "", picurl: httpURL(pic) ? pic : "" });
     }
     if (!items.length) return;
     return { type: "news", fields: { info: { item: items } } };
@@ -615,7 +611,7 @@ function newsNotification(contentType: number, content: Buffer) {
   if (!card) return;
   const title = stringField(card, 1);
   const url = stringField(card, 4) || stringField(card, 5);
-  if (!title || !httpURL(url)) return;
+  if (!title && !httpURL(url)) return;
   const pic = stringField(card, 3);
   return {
     type: "news",
@@ -624,9 +620,19 @@ function newsNotification(contentType: number, content: Buffer) {
 }
 
 function systemNotification(contentType: number, content: Buffer) {
-  if (![10, 111, 539, 547, 573].includes(contentType)) return;
+  if (![10, 38, 40, 111, 539, 547, 565, 573].includes(contentType)) return;
   const fields = protobuf(content, maxWireFieldNumber);
   if (!fields?.length) return;
+  if (contentType === 565) {
+    const title = stringField(fields, 4);
+    if (!title) return;
+    return { type: "system", fields: { info: { title, filename: stringField(fields, 5), size_description: stringField(fields, 6) } } };
+  }
+  if (contentType === 40) {
+    const description = stringField(fields, 3);
+    if (description) return { type: "voip", fields: { info: { description } } };
+    return;
+  }
   if (contentType === 573) {
     const raw = fields.find(field => field.number === 2 && field.data)?.data;
     if (!raw || !isUtf8(raw)) return;
@@ -725,13 +731,23 @@ function systemNotification(contentType: number, content: Buffer) {
   return { type: "system", fields: { info: { title, ...(description ? { description } : {}) } } };
 }
 
-export function messageBody(contentType: number, content: Buffer): {
-  type: string;
-  text?: string;
-  fields: Record<string, unknown>;
-  segments?: ReturnType<typeof textSegments>;
-  mediaKey?: string;
-} {
+export function messageBody(contentType: number, content: Buffer, context: ParseContext = { depth: 0 }): MessageBody {
+  if (context.depth > 16) return unparsed(contentType, content);
+  if (!content.length) return unparsed(contentType, content);
+  const body = decodeBody(contentType, content, context);
+  if (body.type === "unknown" || (body.type !== "text" && !Object.keys(body.fields).length)) {
+    return unparsed(contentType, content);
+  }
+  if (context.millis !== undefined && ["image", "voice", "file", "video", "emotion"].includes(body.type)) {
+    const media = object(body.fields[body.type]);
+    const md5 = typeof media.md5sum === "string" ? media.md5sum : "";
+    const mediaID = imageMediaID(context.millis, body.type === "video" ? body.mediaKey || md5 : md5, body.type === "video" ? undefined : body.mediaKey);
+    if (mediaID) body.fields[body.type] = { ...media, media_id: mediaID };
+  }
+  return body;
+}
+
+function decodeBody(contentType: number, content: Buffer, context: ParseContext): MessageBody {
   const transfer = payment(contentType, content);
   if (transfer) return transfer;
   const mail = forwardedMail(contentType, content);
@@ -751,20 +767,40 @@ export function messageBody(contentType: number, content: Buffer): {
   if (shop) return shop;
   const wedrive = wedriveFile(contentType, content);
   if (wedrive) return wedrive;
-  const mixed = mixedMessage(contentType, content);
-  if (mixed) return mixed;
-  const record = chatRecord(contentType, content);
-  if (record) return record;
+  const container = nestedMessages(contentType, content, context);
+  if (container) return container;
   const news = newsNotification(contentType, content);
   if (news) return news;
+  if (contentType === 1022 || contentType === 1988) {
+    const fields = protobuf(content, maxWireFieldNumber);
+    if (fields && contentType === 1988 && stringField(fields, 14)) {
+      return { type: "event", fields: { info: { event: stringField(fields, 14), description: stringField(fields, 16) } } };
+    }
+    if (fields && contentType === 1022) {
+      const items = fields.filter(field => field.number === 1 && field.data).map(field => {
+        const entry = protobuf(field.data!, maxWireFieldNumber);
+        return { user_id: entry?.find(value => value.number === 1)?.value?.toString() ?? "", description: entry ? stringField(entry, 2) : "" };
+      });
+      if (items.length && items.every(item => item.description)) return { type: "event", fields: { info: { item: items } } };
+    }
+  }
+  if (contentType === 1011 && isUtf8(content) && printable(content.toString())) {
+    return { type: "system", fields: { info: { description: content.toString() } } };
+  }
   const notice = systemNotification(contentType, content);
   if (notice) return notice;
   const video = protobufVideo(contentType, content);
   if (video) return video;
   const emotion = protobufEmotion(contentType, content);
   if (emotion) return emotion;
-  const externalImage = protobufExternalImage(contentType, content);
-  if (externalImage) return externalImage;
+  if (contentType === 14 || contentType === 16) {
+    const fields = protobuf(content, maxWireFieldNumber);
+    const descriptor = fields ? stringField(fields, 1) : "";
+    const media = transferMedia(contentType, descriptor || extractText(content));
+    if (media) return { type: media.type, fields: { [media.type]: { md5sum: media.md5sum, ...(media.type === "image" ? { filesize: fields ? uintField(fields, 4) ?? 0 : 0 } : {}) } } };
+  }
+  const image = protobufImage(contentType, content);
+  if (image) return image;
   const type = classify(contentType);
   if (type === "unknown") {
     const link = xmlLink(content);
@@ -773,15 +809,6 @@ export function messageBody(contentType: number, content: Buffer): {
   if (type === "text") {
     const segments = textSegments(content);
     return { type, text: segments?.text ?? extractText(content), fields: {}, segments };
-  }
-  if (contentType === 14 || contentType === 16) {
-    const media = transferMedia(contentType, extractText(content));
-    if (media) {
-      const fields = media.type === "image"
-        ? { image: { md5sum: media.md5sum, filesize: 0 } }
-        : { voice: { md5sum: media.md5sum } };
-      return { type: media.type, fields };
-    }
   }
   return { type, fields: bodyFields(type, content) };
 }
@@ -851,8 +878,8 @@ function protobufEmotion(contentType: number, content: Buffer) {
   };
 }
 
-function protobufExternalImage(contentType: number, content: Buffer) {
-  if (contentType !== 101) return;
+function protobufImage(contentType: number, content: Buffer) {
+  if (contentType !== 101 && contentType !== 14) return;
   if (!content.length || content[0] === 60) return;
   const fields = protobuf(content, maxWireFieldNumber);
   if (!fields?.length) return;

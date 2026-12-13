@@ -4,9 +4,9 @@
 
 ## 用户入口
 
-扩展 → 推荐 → 企业微信客户端 → 安装 → 启用。启用时检查实际当前 Profile 与账号；匹配且保存的密钥有效时复用，否则只查询一次 CGI3029。响应校验账号、序号、数据库版本与16字节原始密钥，使用原版 SQLite3 Multiple Ciphers 验证私有加密快照后保存。失败保持停用，无后台自动查询重试。当前自动查询限定 macOS arm64 企业微信5.0.13（95049），检查受支持客户端摘要。
+扩展 → 推荐 → 企业微信客户端 → 安装 → 启用。启用时检查实际当前 Profile 与账号；匹配且保存的密钥有效时复用，否则只查询一次 CGI3029。响应校验账号、序号、数据库版本与16字节原始密钥，使用原版 SQLite3 Multiple Ciphers 验证私有加密快照后保存。首次 open 失败保持停用。后台恢复或重连只复用已绑定账号的数据；登录账号改变需手动重新启用。当前自动查询限定 macOS arm64 企业微信5.0.13（95049），检查受支持客户端摘要。
 
-高级设置默认折叠，仅公开 accountId/dataDir 与私有 key；无 Codex、自动处理、model、prompt 或会话规则。公开字段在 extensions.wecom-local.settings，密钥在 credentials/wecom-local.json 的 values（0600），通过 stdin 交包，不写 YAML、Room、日志或参数。真实原生启用的隐私授权与 headless 验证分别验收。
+扩展页提供启用开关、连接状态和「打开消息」入口。账号、目录和凭据由扩展管理，不显示手动输入表单。公开字段在 extensions.wecom-local.settings，密钥在 credentials/wecom-local.json 的 values（0600），通过 stdin 交包，不写 YAML、Room、日志或参数。真实原生启用的隐私授权与 headless 验证分别验收。
 
 收到新消息后，进入「消息」选择 Room。群聊、企业邮箱（`MAIL`）及企微应用通知（`Y:<数字>`）全部接入，其中 `MAIL` 与 `Y:<数字>` 为只读系统会话（`room_type: "system"`，仅存档不自动回复，且外发接口直接拒绝而不执行发送脚本）。私聊取对方的企微本地身份。同企业员工使用原生 `userid`，外部联系人使用原始备注 `ai.<非空 ID>`，前缀区分大小写。每个已接入会话对应一个 Room，按账号及数据目录隔离。Room 设置控制自动处理、Room prompt、model 与触发条件；发送寻址由插件自行完成。包内不声明 Room 模板，新 Room 使用 aicat 默认值：自动处理关闭，Chat 模式开启。Agent 固定 Codex app-server。
 
@@ -20,10 +20,10 @@
 
 - 从企微邮箱转发到聊天的邮件以 `msgtype: "link"` 进入 Room。原生文件消息从 `MailCardExtension` 读取主题、摘要和转发地址，网页版邮件卡片保留原始读信链接或跳转链接。插件通过 `link.title`、`link.description`、`link.link_url`、`link.image_url` 提交这些字段，并省略 `text` 与 `media_status`。原生卡片缺少转发地址时，`link_url` 字段留空。
 
-- SQLite3MC 2.7.0 使用未修改的上游锁定源码与摘要构建，Bun 通过宿主提供的应用共享库加载，并在真实用户目录下检查客户端数据。Base64 解码后的16字节经 PRAGMA hexkey，aes128cbc legacy=0；数据库只读/query_only，WAL 可见性和提交边界由库处理，不生成明文数据库。
-- 首次连接从当前最新 message_id 开始，不导入历史；已有游标按上次保存的 message_id 持续增量补读新消息。每轮按序读取最多 500 行，筛选后一次调用 API 3 的 `publish(messages)`。整批成功后保存本轮末行游标，全部被筛掉时直接保存。写入失败时游标保持原位，下轮重读。部分落盘或回执丢失时，重读可能产生重复记录。读取状态只在状态或错误详情变化时上报，恢复正常须等本轮读取及交付成功。
+- SQLite3MC 2.7.1 使用固定版本和摘要的上游源码构建。Bun 从插件包内加载 macOS 通用动态库，并在真实用户目录下检查客户端数据。Base64 解码后的16字节经 PRAGMA hexkey，aes128cbc legacy=0；数据库只读/query_only，WAL 可见性和提交边界由库处理，不生成明文数据库。
+- 首次连接从当前最新 message_id 开始，不导入历史；已有游标按上次保存的 message_id 持续增量补读新消息。每轮按序读取最多 500 行，筛选后一次调用 API 3 的 `publish(messages)`。调用正常返回后保存本轮末行游标，全部被筛掉时直接保存。调用报错时游标保持原位，下轮重读。读取状态只在状态或错误详情变化时上报，恢复正常须等本轮读取及提交完成。
 - 筛选按 Room ID 找到私聊对方。外部联系人以 `external_user_relation_v3` 中的关系记录为准，优先使用 `real_remarks`，否则使用 `remarks`。员工的 `user_table.corp_id` 必须与当前账号的有效企业 ID 一致，且 `pb_content` 包含非空原生 `userid`。未匹配的会话推进游标而跳过提交。身份或备注修改只影响之后读取的记录，已跳过的消息不会回补。读取身份资料失败时保留游标，等资料可读后继续。
-- state/wecom-local/<账号槽摘要>/ 下保存 v2 cursor 和 automation 基线，启动时清理旧版本状态文件；各文件另按账号和目录身份区分。
+- state/wecom-local/<账号槽摘要>/ 下保存 v2 cursor 和 automation 基线，仅接受当前状态格式；各文件另按账号和目录身份区分。
 - local_id/server_id/sequence/发送者为字符串，保留64位精度。消息解析已识别的文本、内置表情与提及分段（含企微内部提及与外部群微信侧提及），未知格式不猜测正文。图片和语音可结合 `content_type` 与媒体封装识别类型，提取可用的 MD5；外部微信图片（`content_type: 101`）从 protobuf 字段 `4/10/26` 解析 `filesize`、`md5sum` 与预览图 URL 的 MD5，优先查 `Caches/Images/<月份>/<md5sum>_HD` 并在缺失时回退 `Caches/Images/<月份>/<urlMD5>`；自定义与外部表情消息（`content_type: 29`）以 `msgtype: "emotion"` 入站，从 protobuf 字段 `4/6/7/8` 解析 `imagesize`、`md5sum`、`width`、`height`，按 `md5sum` 与字段 `1` URL 的 MD5 生成 `emotion.media_id`；原生文件与外部微信文件消息（`content_type: 15/16/102`）从 protobuf 字段 `2/4/10` 解析 `filename`、`fileext`、`filesize`、`md5sum` 并生成 `file.media_id`；聊天视频消息（`content_type: 23/103`）从 protobuf 字段 `3/4/9` 解析 `filesize`、`play_length`、`md5sum`，原生视频（`23`）按字段 `2` 的 MD5、外部视频（`103`）按字段 `9` 生成 `video.media_id`。图片、表情、文件与视频入站均提交元数据，`media_id` 使用消息月份和缓存目录键。插件声明取图、取表情、取文件与取视频均需要渠道会话 ID，调用上限为 20 秒。按需拉取先查当前企微账号对应月份的 `Caches/Images`、`Caches/Emotions`、`Caches/Files` 或 `Caches/Videos` 缓存，未命中时尝试打开对应会话一次，再每隔 500 毫秒查缓存，最多等待 12 秒。会话忙或打开失败时也继续等缓存。同一会话中同一资源的并发请求共用一次打开和等待，结束后清除内存记录。后续主动查询可以重新尝试。表情文件按实际文件头修正图片扩展名；已下载完成的文件与视频保留缓存中的完整文件名。
 - 有联系人备注的入站消息通过 `sender_remark` 提交实际发送者的原始备注。外部联系人优先取 `real_remarks`，其次取 `remarks`；同事取 `remark_name`。字段随消息一起进入 Room 和 Agent 输入。
 - R:<数字> 为群，包含当前账号的 S:<账号>_<账号> 为私聊，其余 unknown。个人提及由 protobuf 中的正数账号 ID 确定；手打名字不构成提及。
@@ -36,7 +36,7 @@ Agent 通过 aicat HTTP MCP 的 `messages_send({target_room_id, text})` 发送�
 
 发送脚本串行，12秒超时。正常结束返回 sent / confirmation=client_script，没有数据库消息ID，不表示平台送达或已读。错误/超时/中断（含会话名称解析失败）为 unknown，不自动重发；这些错误码出现在发送回执中，不是渠道读取状态，因此不在 statusMessages 中声明。发送本身只记录在运行日志 `home/logs/aicat.log`，不写入 Room 的 `context/messages.log`。
 
-Agent 可通过 `messages_send({target_room_id, image: {path}})` 发送一张图片，`path` 相对于目标 Room。插件读取宿主校验过的 Room 原图，打开会话后通过剪贴板发送图片数据。插件在当前账号的同一会话查到带服务器消息 ID 的新出站图片后才返回 `sent`（`client_database`）；超时返回 `unknown`，不重发。
+Agent 可通过 `messages_send({target_room_id, file: {path}})` 发送一个原文件，`path` 相对于目标 Room。宿主校验文件后，插件将原文件 URL 放入剪贴板并粘贴发送，不解码、不转码、不按格式分支。PNG、JPEG、WebP 由企微作为图片发送，GIF 作为表情发送并保留动画。文件与文本一样，在发送脚本正常结束后返回执行结果，不等待数据库回流。
 
 Agent 回复随后从数据库回流，与人工在客户端发送的消息一样是 `self: true`（自己发送的消息），本包和 aicat 都不区分两者。因此回流只会经“自己发送的消息”规则触发；开启该规则时，正则不能匹配 Agent 的回复，否则回复会再次触发 Agent。
 

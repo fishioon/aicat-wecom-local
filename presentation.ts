@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Database } from "bun:sqlite";
 import { directRoomPeer, isGroupRoom, systemAppID } from "./content";
 import { colleagueRemarkSQL, externalRemarkSQL } from "./room-remarks";
-import { openDatabase } from "./sqlite";
+import { openDatabase, type Database } from "./sqlite";
 import type { LocalConfig } from "./source";
 
 type Person = { name: string; avatar: string };

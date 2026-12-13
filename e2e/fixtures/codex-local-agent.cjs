@@ -42,7 +42,7 @@ async function process_(thread){
  if(content==='发一张图'){
   const filename='回复.png';
   fs.writeFileSync(path.join(threads.get(thread).cwd,filename),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=','base64'));
-  await tool('messages_send',{target_room_id:turn.room,image:{path:filename}});
+  await tool('messages_send',{target_room_id:turn.room,file:{path:filename}});
   return finish(thread);
  }
  if(content==='存到我的知识库' && message.reply_to){

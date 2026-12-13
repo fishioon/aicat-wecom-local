@@ -1,4 +1,5 @@
 import argparse
+import base64
 import concurrent.futures
 import hashlib
 import importlib.util
@@ -107,7 +108,9 @@ def main():
             process=subprocess.Popen([str(binary),'serve','--home',str(home)],stdout=log,stderr=subprocess.STDOUT,start_new_session=True,env={**os.environ,**fixture.fixture_env(root,target),'AICAT_E2E_WECOM_SEND_SCRIPT':str(script)})
         wait(lambda:'aicat ready at' in (root/('serve-'+str(run)+'.log')).read_text(),'app ready')
         wait(lambda:cursor()==next_id-1,'DB import')
-        time.sleep(.3)
+        wait(lambda:any(event.get('phase') == 'connected' and event.get('channel') == 'wecom-local'
+                        for event in fixture.runtime_events(root/('serve-'+str(run)+'.log'), 'message channel status')),
+             'WeCom channel connected')
     def stop(crash=False):
         nonlocal process
         if process:
@@ -184,6 +187,26 @@ def main():
         mobile=next(m for m in contexts() if m.get('local_id')==str(next_id-1))
         check('nested protobuf and 64-bit sender preserve exact text and direction',mobile['text']['content']=='mobile incoming is not outgoing' and not mobile.get('self') and mobile['from']=='9007199254740997')
         check('no outbound ledger, delivery files, durable tasks or message journals are created',not list(home.glob('rooms/*/outbound')) and not list(home.glob('rooms/*/deliveries')) and not list(home.glob('rooms/*/tasks/*')) and not list(home.glob('rooms/*/messages.jsonl')) and all(m.get('local_id') for m in contexts()))
+        workspace=home/'rooms'/room_id
+        files={'原始.bin':b'not an image\x00'+b'x'*(11<<20),'空文件.dat':b'','动图.gif':base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')}
+        for name,content in files.items():
+            file=workspace/name;file.write_bytes(content)
+            before=len(submitted())
+            result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':name}})
+            check('file MCP forwards the original path without format or size restrictions: '+name+' '+json.dumps(result,ensure_ascii=False),
+                  result.get('status')=='sent' and result['result']['confirmation']=='client_script'
+                  and len(submitted())==before+1 and submitted()[-1]=={'searchName':'ai.唯一测试会话','filePath':str(file)}
+                  and file.read_bytes()==content)
+        outside=root/'outside.bin';outside.write_bytes(b'outside')
+        (workspace/'outside-link').symlink_to(outside)
+        (workspace/'directory').mkdir()
+        os.mkfifo(workspace/'pipe')
+        before=len(submitted())
+        for name in ('../outside.bin',str(outside),'outside-link','directory','pipe','missing.bin'):
+            result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':name}})
+            check('invalid file is rejected before executing the script: '+name,result.get('status')!='sent' and len(submitted())==before)
+        result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'image':{'path':'动图.gif'}})
+        check('the old image MCP argument is removed',result.get('isError') and len(submitted())==before)
         stop()
         for log in [*root.glob('serve-*.log'),home/'logs/aicat.log']:assert fixture.BASE64_KEY not in log.read_text()
         report['scriptCalls']=len(submitted());report['passed']=True

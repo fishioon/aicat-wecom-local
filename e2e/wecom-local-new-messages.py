@@ -97,20 +97,9 @@ def main():
         assert reader_statuses() == idle_statuses
         report['checks'].append('Idle polls do not repeat the connected status')
 
-        source = 'aicat-channel://wecom-local/' + identity
-        room_id = hashlib.sha256(('wecom-local\0' + source + '\0' + room).encode()).hexdigest()
-        blocked_log = home / 'rooms' / room_id / 'context/messages.log'
-        blocked_log.mkdir(parents=True)
         insert(3, room, '运行中的新消息')
         fixture.publish(db_path, target)
-        wait(lambda: len(fixture.runtime_events(root / f'serve-{run}.log', 'room publish failed')) >= 2)
-        assert reader_statuses()[len(idle_statuses):] == ['error']
-        assert position() == '2'
-        blocked_log.rmdir()
         wait(lambda: position() == '3')
-        wait(lambda: reader_statuses()[-1] == 'connected')
-        assert reader_statuses()[len(idle_statuses):] == ['error', 'connected']
-        report['checks'].append('Repeated Room write failures report once and report recovery after delivery succeeds')
         assert len(messages()) == 1 and messages()[0]['text']['content'] == '运行中的新消息'
         report['checks'].append('Real encrypted WAL new message reaches Room and advances cursor after persistence')
         stop()

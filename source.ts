@@ -1,13 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { Database } from "bun:sqlite";
-import { openDatabase } from "./sqlite";
+import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
 const maxImage = 128 << 20;
 const mediaTypes = new Set(["image", "voice", "file", "video", "emotion"]);
 import { conversationType, messageBody, replyClientID } from "./content";
-import { emotionMediaID, imageMediaID } from "./image-cache";
 
 export type LocalConfig = {
   accountId: string;
@@ -41,6 +39,7 @@ const stamp = (files: string[]) =>
       const st = fs.statSync(file, { bigint: true });
       if (!st.isFile() || st.size > BigInt(maxImage))
         throw Error("SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR");
+      if (index === 1 && st.size === 0n) return null;
       return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
     } catch (error) {
       if (index === 1 && (error as NodeJS.ErrnoException).code === "ENOENT")
@@ -153,18 +152,10 @@ export class Source {
         const millis = Number(row.send_time * 1000n);
         if (!Number.isSafeInteger(millis))
           throw Error("INVALID_MESSAGE_TIMESTAMP");
-        const { type, text, fields, segments, mediaKey } = messageBody(contentType, Buffer.from(row.content));
-        const clientID = type === "text" && row.extra_content?.length ? replyClientID(row.extra_content) : undefined;
+        const body = messageBody(contentType, Buffer.from(row.content), { millis, depth: 0 });
+        const { type, segments } = body;
+        const clientID = row.extra_content?.length ? replyClientID(row.extra_content) : undefined;
         const replyTo = clientID ? this.parentMessageID(row, clientID) : undefined;
-        const image = fields.image as { md5sum?: string } | undefined;
-        const mediaID = type === "image" && image?.md5sum ? imageMediaID(millis, image.md5sum, mediaKey) : undefined;
-        const file = fields.file as { md5sum?: string } | undefined;
-        const fileMediaID = type === "file" && file?.md5sum ? imageMediaID(millis, file.md5sum) : undefined;
-        const video = fields.video as { md5sum?: string } | undefined;
-        const videoKey = mediaKey || video?.md5sum;
-        const videoMediaID = type === "video" && videoKey ? imageMediaID(millis, videoKey) : undefined;
-        const emotion = fields.emotion as { md5sum?: string } | undefined;
-        const emotionMedia = type === "emotion" && emotion?.md5sum ? emotionMediaID(millis, emotion.md5sum, mediaKey) : undefined;
         const message: Message = {
           msgid: `wecom-local:${row.message_id}`,
           ...(replyTo && { reply_to: replyTo }),
@@ -178,12 +169,8 @@ export class Source {
           roomid: row.conversation_id,
           msgtime: millis,
           msgtype: type,
-          ...(type === "text" ? { text: { content: text ?? "" } } : {}),
-          ...fields,
-          ...(mediaID ? { image: { ...image, media_id: mediaID } } : {}),
-          ...(fileMediaID ? { file: { ...file, media_id: fileMediaID } } : {}),
-          ...(videoMediaID ? { video: { ...video, media_id: videoMediaID } } : {}),
-          ...(emotionMedia ? { emotion: { ...emotion, media_id: emotionMedia } } : {}),
+          ...(type === "text" ? { text: { content: body.text ?? "" } } : {}),
+          ...body.fields,
           local_id: String(row.message_id),
           server_id: String(row.server_id ?? 0n),
           sequence: String(row.sequence ?? 0n),
@@ -229,22 +216,15 @@ export class Source {
   }
 
   conversationName(roomid: string) {
-    return this.presentations().find((item) => item.roomid === roomid)?.name.trim() ?? "";
+    const rooms = this.presentations();
+    const name = rooms.find((item) => item.roomid === roomid)?.name.trim() ?? "";
+    if (name && rooms.some((item) => item.roomid !== roomid && item.name.trim() === name))
+      throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+    return name;
   }
 
   latestCursor(): Position {
     return { position: this.latestPosition() };
-  }
-
-  confirmedImage(roomID: string, after: Position) {
-    this.refresh();
-    const rows = this.db!.query(
-      "SELECT message_id,content_type,content FROM message_table WHERE message_id>? AND conversation_id=? AND sender_id=? AND server_id<>0 ORDER BY message_id",
-    ).iterate(BigInt(after.position), roomID, BigInt(this.config.accountId)) as Iterable<Pick<Row, "message_id" | "content_type" | "content">>;
-    for (const row of rows) {
-      if (messageBody(Number(row.content_type), Buffer.from(row.content)).type === "image")
-        return `wecom-local:${row.message_id}`;
-    }
   }
 
   latestPosition(): string {
@@ -258,13 +238,4 @@ export class Source {
     );
   }
 
-  validateRoom(room: string): void {
-    this.refresh();
-    if (
-      !this.db!.query(
-        "SELECT 1 FROM message_table WHERE conversation_id=? LIMIT 1",
-      ).get(room)
-    )
-      throw Error("UNKNOWN_SEND_TARGET");
-  }
 }

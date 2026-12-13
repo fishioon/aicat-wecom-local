@@ -116,14 +116,33 @@ async function main() {
     await page.locator("#directory-extension-wecom-local").click();
     await page.locator("#extension-install").click();
     await wait(async()=> (await rpc("State")).extensions.find(x=>x.id==="wecom-local").installed);
-    await page.locator("#native-channel-settings").waitFor();
-    assert.equal(await page.locator("#native-channel-settings details").getAttribute("open"),null);
+    const detail = page.locator('.extension-detail[data-extension="wecom-local"]');
+    const openMessages = detail.getByRole("button", { name: "打开消息", exact: true });
+    async function checkSimplePage() {
+      await detail.locator("#feature-wecom-local").waitFor();
+      await openMessages.waitFor();
+      assert.equal(await detail.locator("#native-channel-settings, form, [id^=channel-]").count(), 0);
+      assert.doesNotMatch(await detail.innerText(), /请配置并验证账号|请重新验证账号|高级设置|保存渠道配置|数据库密钥|本地账号 ID|数据库目录/);
+      assert.equal(await detail.locator(".xd-module-tag").count(), 1);
+    }
+    await checkSimplePage();
     assert.equal(await page.locator('[id*="agent-enabled"],[id*="agent-binary"]').count(),0);
-    report.checks.push("client installs a real NPM bundle; advanced platform fields are collapsed and no Codex configuration is present");
+    report.checks.push("client installs a real NPM bundle; the extension opens without account fields, a save button or Codex configuration");
     for(const mode of ["transport-failure","wrong-account","wrong-key","missing-login","permission-denied"]){
       fs.writeFileSync(modeFile,mode);
       const before=calls();
-      await assert.rejects(rpc("SetExtensionEnabled",["wecom-local",true]));
+      if (mode === "permission-denied") {
+        await detail.locator("#feature-wecom-local").click();
+        const failure = detail.locator("#extension-enable-error");
+        await failure.waitFor();
+        assert.match(await failure.innerText(), /文件访问权限/);
+        assert.equal(await detail.locator("#wecom-local-status").count(), 0);
+        await wait(() => fs.readFileSync(path.join(home,"logs/aicat.log"),"utf8").includes("code=LOCAL_PROFILE_EPERM"));
+        await page.screenshot({path:path.join(root,"enable-error.png")});
+        report.checks.push("A failed enable displays one translated permission error and logs its public error code");
+      } else {
+        await assert.rejects(rpc("SetExtensionEnabled",["wecom-local",true]));
+      }
       assert.equal((await rpc("State")).extensions.find(x=>x.id==="wecom-local").enabled,false);
       assert(!fs.existsSync(path.join(home,"credentials/wecom-local.json")));
       await pause(150);assert(calls()-before<=1);
@@ -133,7 +152,14 @@ async function main() {
     const identity=createHash("sha256").update(accountId+"\0"+path.join(fixture,"database")).digest("hex");
     const slot=path.join(home,"state/wecom-local",createHash("sha256").update("wecom-local").digest("hex"));
     fs.mkdirSync(slot,{recursive:true});
-    fs.writeFileSync(path.join(slot,"cursor-"+identity+".json"),JSON.stringify({version:2,identity,position:"0"}));
+    const cursorFile = path.join(slot, "cursor-" + identity + ".json");
+    fs.writeFileSync(cursorFile, JSON.stringify({version:2,identity,position:"invalid"}));
+    await assert.rejects(rpc("SetExtensionEnabled", ["wecom-local", true]));
+    assert.equal((await rpc("State")).extensions.find(x=>x.id==="wecom-local").enabled, false);
+    assert(!fs.existsSync(path.join(home, "credentials/wecom-local.json")));
+    assert.equal((await rpc("ListRooms")).length, 0);
+    report.checks.push("a failure opening the saved cursor leaves the switch off and publishes no Rooms or credentials");
+    fs.writeFileSync(cursorFile, JSON.stringify({version:2,identity,position:"0"}));
     const before=calls();await page.locator("#feature-wecom-local").click();
     await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");
     assert.equal(calls(),before+1);
@@ -144,16 +170,36 @@ async function main() {
     assert(!fs.readFileSync(path.join(home,"aicat.yaml"),"utf8").includes(key));
     await wait(async()=> (await rpc("ListRooms")).length>0);
     await wait(async()=> (await rpc("ListRooms")).every(r=>r.presentation.name));
-    const rooms=await rpc("ListRooms");assert(rooms.every(x=>!x.settings.automatic&&x.settings.trigger.chat.enabled&&!x.settings.trigger.regex.enabled&&!x.settings.trigger.self.enabled));
-    report.checks.push("package declares no Room template, so new Rooms use the host default: not automatic, chat trigger only");
-    await page.locator("#nav-messages").click();await page.locator('[data-room-id="'+rooms[0].id+'"]').click();await page.locator("#room-settings").waitFor();
-    assert.equal(await page.locator(".room-header h1").innerText(),rooms[0].presentation.name);
-    assert.equal((await rpc("ReadRoomByID",[rooms[0].id])).presentation.members["9007199254740997"].name,"ai.小虾");
+    report.checks.push("enabling the installed package verifies the encrypted database, connects the channel and imports named Rooms");
+    const previousCalls = calls();
+    await rpc("SetExtensionEnabled", ["wecom-local", false]);
+    await rpc("SetExtensionEnabled", ["wecom-local", true]);
+    await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");
+    assert.equal(calls(), previousCalls);
+    report.checks.push("reopening the saved account reuses its verified configuration");
+    const rooms=await rpc("ListRooms");assert(rooms.every(x=>x.settings.automatic&&x.settings.trigger.chat.enabled&&!x.settings.trigger.regex.enabled&&!x.settings.trigger.self.enabled));
+    report.checks.push("new Rooms inherit automatic processing and the chat trigger from the host");
+    await checkSimplePage();
+    await page.screenshot({path:path.join(root,"connected.png"),fullPage:true});
+    await openMessages.click();
+    await page.locator('[data-room-id="'+rooms[0].id+'"]').click();await page.locator("#room-drawer-toggle[aria-expanded=false]").click();
+    const drawer = page.locator("#room-settings");
+    await drawer.waitFor();
+    assert.equal(await page.locator(".room-main").getByRole("heading", {name:rooms[0].presentation.name, exact:true}).first().innerText(),rooms[0].presentation.name);
+    assert.equal((await rpc("ReadRoomByID",[rooms[0].id])).presentation.members["9007199254740997"].name,"ai.新备注");
     assert.equal((await rpc("ReadRoomByID",[rooms[0].id])).presentation.avatar.startsWith("https://avatars.fixture.test/"),true);
     await page.screenshot({path:path.join(root,"named-conversations.png"),fullPage:true});
     report.checks.push("Actual package reads encrypted user/session databases and publishes contact names and avatar URLs; Room list and header use presentation metadata and member names reach the Room summary");
-    await page.locator(".room-trigger > summary").click();await page.locator("#room-trigger-self").check();await page.locator("#room-self-pattern").fill("^#ai ");await page.locator("#room-advanced > summary").click();await page.locator("#room-prompt").fill("Room test prompt");await page.locator("#room-settings-save").click();
-    await wait(async()=>{const s=(await rpc("ReadRoomByID",[rooms[0].id])).settings;return !("sendTarget" in s)&&s.prompt==="Room test prompt"&&s.trigger.self.enabled&&s.trigger.self.pattern==="^#ai "&&s.trigger.chat.enabled&&!s.automatic;});
+    const dialog = drawer.locator("dialog[open]");
+    await drawer.getByRole("button", { name: /正则匹配/ }).click();
+    await dialog.locator("#room-trigger-self").check();
+    await dialog.locator("#room-self-pattern").fill("^#ai ");
+    await dialog.getByRole("button", { name: "保存", exact:true }).click();
+    await dialog.waitFor({state:"hidden"});
+    await drawer.getByRole("button", { name: /Room prompt/ }).click();
+    await dialog.locator("#room-prompt").fill("Room test prompt");
+    await dialog.getByRole("button", { name: "保存", exact:true }).click();
+    await wait(async()=>{const s=(await rpc("ReadRoomByID",[rooms[0].id])).settings;return !("sendTarget" in s)&&s.prompt==="Room test prompt"&&s.trigger.self.enabled&&s.trigger.self.pattern==="^#ai "&&s.trigger.chat.enabled&&s.automatic;});
     await page.screenshot({path:path.join(root,"client-room.png"),fullPage:true});
     report.checks.push("real encrypted SQLite/WAL reader imports into unified Rooms with safe defaults; self trigger pattern and prompt are Room settings; the Room has no outbound name setting");
     const room = await rpc("ReadRoomByID", [rooms[0].id]);
@@ -190,6 +236,7 @@ async function main() {
       await page.locator("#nav-settings").click();
       await page.locator("#preference-language-en").click();
       await page.locator("#nav-extensions").click();
+      await page.locator("#extension-wecom-local").click();
       await wait(async () => (await page.locator("#wecom-local-status").innerText()).includes(statusMessages.en[errorCode]));
       await page.screenshot({ path: path.join(root, "read-error-en.png"), fullPage: true });
     } finally {

@@ -88,14 +88,15 @@ async function main() {
     assert((await rpc("ListRooms")).every(r=>!r.settings.automatic));
     assert(!fs.existsSync(path.join(home,"messages/receipts")));
     assert.equal(await page.locator("#wecom-local-key").count(), 0);
-    assert.equal(await page.locator("#native-channel-settings details").getAttribute("open"), null);
+    assert.equal(await page.locator("#native-channel-settings").count(), 0);
     await page.reload();
     await page.locator("#nav-extensions").click();
     await page.locator("#extension-wecom-local").click();
-    await page.locator("#native-channel-settings details").waitFor();
+    await page.locator("#feature-wecom-local").waitFor();
+    assert.equal(await page.locator("#native-channel-settings").count(), 0);
     await page.screenshot({ path: path.join(root, "initialized.png") });
     assert.deepEqual(errors, []);
-    report.checks.push("One enable button click with production initializer and real local profile/server", "Stock SQLite3MC verifies actual encrypted database and WAL before saving", "Key is 16 bytes and saved only in 0600 credentials; omitted from public state, YAML and logs", "Reload retains configured database; advanced settings stay collapsed", "Enabled extension is stopped after verification; automatic Agent is disabled and no message sent");
+    report.checks.push("One enable button click with production initializer and real local profile/server", "Stock SQLite3MC verifies actual encrypted database and WAL before saving", "Key is 16 bytes and saved only in 0600 credentials; omitted from public state, YAML and logs", "Reload retains configured database; no manual account form appears", "Enabled extension is stopped after verification; automatic Agent is disabled and no message sent");
     report.passed = true;
   } finally {
     await browser?.close();

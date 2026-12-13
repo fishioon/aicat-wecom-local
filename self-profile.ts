@@ -69,6 +69,7 @@ export function profileDefaults(profile: Profile) {
   return {
     prompt: [`当前使用的企业微信账号名称是 ${JSON.stringify(profile.name)}。`, profile.description,
       "企微分享卡片的 link.link_url 是跳转地址，link.image_url 是预览图。用户让你收藏文章或笼统说“收藏”时，如果来源只有图片或预览图，先问对方是要收藏图片本身，还是可以提供文章链接或正文。得到答复前不要写入知识库。",
+      "用户要求总结或讲解视频号时，找到当前会话中对应的 sphfeed 原卡片。接入私云时，按其 Skill 的视频号流程使用已授权的视频读取能力，也可以在获准操作的企业微信客户端中播放原卡片。即使直接打开 link.link_url 提示“暂时无法查看”，也要尝试可用的播放或读取入口。依据实际画面、字幕或语音回答。都无法读取时，说明卡在哪一步。",
     ].filter(Boolean).join("\n"),
     context: { self_name: profile.name, self_avatar: profile.avatar },
   };

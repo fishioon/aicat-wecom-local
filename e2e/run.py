@@ -32,6 +32,7 @@ def main():
         subprocess.run(['make', 'e2e-build'], cwd=aicat, check=True)
     runtime = aicat / 'bin/channel-host'
     os.environ['AICAT_BUILD_BUN'] = str(runtime / 'bun')
+    os.environ['AICAT_E2E_FIXTURES'] = str(aicat / 'e2e/fixtures')
     os.environ['AICAT_PLAYWRIGHT'] = str(aicat / 'e2e/node_modules/playwright')
     artifacts = json.loads(subprocess.check_output(['npm', 'pack', '--ignore-scripts', '--json', '--pack-destination', str(output)], cwd=package))
     archive_file = output / artifacts[0]['filename']

@@ -113,6 +113,7 @@ export function unseal(key: Buffer, sealed: Buffer): Buffer {
   return plain.subarray(0, -8);
 }
 export interface KeyContext {
+  protocolVersion?: number;
   vid: bigint;
   gid: bigint;
   corpid: bigint;
@@ -148,7 +149,7 @@ export function request(context: KeyContext, sequence: number) {
       [1, 0, 1],
       [2, 0, 6],
       [3, 0, c.vid],
-      [4, 0, 65538],
+      [4, 0, c.protocolVersion ?? 65538],
       [5, 0, 3029],
       [6, 0, sequence],
       [7, 0, body.length],

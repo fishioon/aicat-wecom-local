@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.2",
+  "version": "0.1.11",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -8,8 +8,7 @@
   "files": [
     "index.ts",
     "channels-resolve.ts",
-    "prepare.mjs",
-    "prepare.d.mts",
+    "account.ts",
     "source.ts",
     "presentation.ts",
     "self-profile.ts",
@@ -18,17 +17,21 @@
     "media.ts",
     "image-cache.ts",
     "sqlite.ts",
+    "native/darwin",
     "sender.ts",
     "send.applescript",
+    "send.ps1",
     "initialize.ts",
+    "client-profile.ts",
+    "windows-client.ts",
     "key-protocol.ts",
-    "validate.ts"
+    "native/win32-x64",
+    "native/win32-arm64"
   ],
   "aicat": {
     "api": 3,
     "id": "wecom-local",
     "entry": "index.ts",
-    "prepare": "prepare.mjs",
     "identityFields": [
       "accountId",
       "dataDir"
@@ -36,7 +39,7 @@
     "selfField": "accountId",
     "capabilities": {
       "send": true,
-      "sendImage": true,
+      "sendFile": true,
       "getMedia": {
         "roomContext": true,
         "timeoutMs": 20000
@@ -47,19 +50,22 @@
         "key": "accountId",
         "label": "本地账号 ID",
         "type": "string",
-        "required": true
+        "required": true,
+        "prepared": true
       },
       {
         "key": "dataDir",
         "label": "数据库目录",
         "type": "directory",
-        "required": true
+        "required": true,
+        "prepared": true
       },
       {
         "key": "key",
         "label": "Base64 数据库密钥",
         "type": "secret",
-        "required": true
+        "required": false,
+        "prepared": true
       }
     ],
     "statusMessages": {
@@ -67,41 +73,69 @@
         "LOCAL_SELF_PROFILE_UNAVAILABLE": "当前登录账号的资料尚未同步，稍后自动重试。",
         "LOCAL_SELF_PROFILE_FORMAT_UNSUPPORTED": "当前登录账号的个人资料格式暂不支持，已保留上次成功配置。",
         "LOCAL_SELF_PROFILE_AMBIGUOUS": "当前账号的个人简介资料不一致，已保留上次成功配置，稍后自动重试。",
-        "LOCAL_DATABASE_READ_FAILED": "无法读取本地数据库，请检查目录和密钥。",
-        "LOCAL_DATABASE_OPEN_FAILED": "无法读取本地数据库，请检查目录和密钥。",
-        "DATABASE_INTEGRITY_CHECK_FAILED": "数据库校验失败，请检查密钥和文件。",
+        "LOCAL_DATABASE_READ_FAILED": "无法读取企业微信的本地消息。请确认企业微信已登录，且 AiCat 有权访问本地数据。",
+        "LOCAL_DATABASE_OPEN_FAILED": "无法读取企业微信的本地消息。请确认企业微信已登录，且 AiCat 有权访问本地数据。",
+        "DATABASE_INTEGRITY_CHECK_FAILED": "企业微信本地数据校验失败。请确认当前登录账号后重新启用扩展。",
         "SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR": "数据库文件不可用或超出大小限制。",
         "SOURCE_CHANGED_DURING_SNAPSHOT": "数据库正在变化，稍后自动重试。",
         "INVALID_CURSOR": "读取进度不可用，已暂停读取。",
         "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。",
         "INVALID_MESSAGE_OR_OVERSIZED_CONTENT": "消息格式不受支持或内容过大，已暂停读取。",
         "INVALID_MESSAGE_TIMESTAMP": "消息格式不受支持或内容过大，已暂停读取。",
-        "_KEY": "数据库密钥无效，请重新配置。",
-        "ABSOLUTE_LOCAL_PATH_REQUIRED": "请重新配置本地账号与数据库目录。",
-        "INVALID_ACCOUNT_ID": "请重新配置本地账号与数据库目录。",
-        "LOCAL_SQLITE_UNAVAILABLE": "数据库组件不可用，请重新安装 aicat。",
+        "_KEY": "已保存的账号凭据无效。请确认企业微信的登录账号。",
+        "ABSOLUTE_LOCAL_PATH_REQUIRED": "无法识别企业微信账号或数据目录。请登录企业微信后重新启用扩展。",
+        "INVALID_ACCOUNT_ID": "无法识别企业微信账号或数据目录。请登录企业微信后重新启用扩展。",
+        "LOCAL_SQLITE_UNAVAILABLE": "数据库组件不可用，请重新安装企业微信客户端扩展。",
         "HOST_ALREADY_RUNNING": "本地读取器已在运行，请关闭其他实例后重试。",
-        "INVALID_HOST_LOCK": "本地读取器状态不可用，请检查本机状态文件。"
+        "INVALID_HOST_LOCK": "本地读取器状态不可用，请检查本机状态文件。",
+        "LOCAL_DATABASE_KEY_REQUIRED": "当前账号缺少可用的本地凭据。请确认企业微信已登录，且本地数据可访问。",
+        "PROFILE_CHANGED_NO_RETRY": "企业微信正在切换账号，请稍后重新启用。",
+        "LOCAL_DATABASE_CONFIGURATION_REQUIRED": "未找到企业微信本地账号。请在本机登录企业微信后重新启用扩展。",
+        "LOCAL_DATABASE_DIRECTORY_MISMATCH": "本地数据与已保存的账号不匹配。请确认企业微信的登录账号。",
+        "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "企业微信登录账号或目录已变化，请手动重新启用",
+        "LOCAL_PROFILE_ENOENT": "请先登录企业微信后再启用",
+        "LOCAL_PROFILE_EPERM": "无法读取企业微信本地数据，请检查文件访问权限",
+        "LOCAL_PROFILE_EACCES": "无法读取企业微信本地数据，请检查文件访问权限",
+        "NATIVE_BINARY_CHANGED": "当前企业微信版本未经验证，未执行首次初始化。",
+        "VID_CLIENT_VERSION_CHANGED": "当前企业微信版本未经验证，未执行首次初始化。",
+        "SERVER_REJECTED": "企业微信拒绝了初始化请求，请确认登录状态。",
+        "TRANSPORT_FAILED_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
+        "TRANSPORT_TIMEOUT_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
+        "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。"
       },
       "en": {
         "LOCAL_SELF_PROFILE_UNAVAILABLE": "The signed-in account profile is not available yet. Retrying shortly.",
         "LOCAL_SELF_PROFILE_FORMAT_UNSUPPORTED": "The signed-in account profile format is unsupported. The last successful configuration is retained.",
         "LOCAL_SELF_PROFILE_AMBIGUOUS": "The account biographies are inconsistent. The last successful configuration is retained. Retrying shortly.",
-        "LOCAL_DATABASE_READ_FAILED": "Cannot read the local database. Check the directory and key.",
-        "LOCAL_DATABASE_OPEN_FAILED": "Cannot read the local database. Check the directory and key.",
-        "DATABASE_INTEGRITY_CHECK_FAILED": "Database validation failed. Check the key and files.",
+        "LOCAL_DATABASE_READ_FAILED": "Cannot read local messages. Check that you are signed in to WeCom and AiCat can access its local data.",
+        "LOCAL_DATABASE_OPEN_FAILED": "Cannot read local messages. Check that you are signed in to WeCom and AiCat can access its local data.",
+        "DATABASE_INTEGRITY_CHECK_FAILED": "WeCom data verification failed. Check the signed-in account and re-enable the extension.",
         "SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR": "The database file is unavailable or exceeds the size limit.",
         "SOURCE_CHANGED_DURING_SNAPSHOT": "The database is changing. Retrying shortly.",
         "INVALID_CURSOR": "Saved progress is unavailable. Reading is paused.",
         "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused.",
         "INVALID_MESSAGE_OR_OVERSIZED_CONTENT": "Message format is unsupported or content is too large. Reading is paused.",
         "INVALID_MESSAGE_TIMESTAMP": "Message format is unsupported or content is too large. Reading is paused.",
-        "_KEY": "The database key is invalid. Configure it again.",
-        "ABSOLUTE_LOCAL_PATH_REQUIRED": "Configure the local account and database directory again.",
-        "INVALID_ACCOUNT_ID": "Configure the local account and database directory again.",
-        "LOCAL_SQLITE_UNAVAILABLE": "The database component is unavailable. Reinstall aicat.",
+        "_KEY": "The saved credentials are invalid. Check the account signed in to WeCom.",
+        "ABSOLUTE_LOCAL_PATH_REQUIRED": "Cannot identify the WeCom account or data folder. Sign in to WeCom and re-enable the extension.",
+        "INVALID_ACCOUNT_ID": "Cannot identify the WeCom account or data folder. Sign in to WeCom and re-enable the extension.",
+        "LOCAL_SQLITE_UNAVAILABLE": "The database component is unavailable. Reinstall the WeCom desktop extension.",
         "HOST_ALREADY_RUNNING": "The local reader is already running. Close other instances and retry.",
-        "INVALID_HOST_LOCK": "Local reader state is unavailable. Check the local state files."
+        "INVALID_HOST_LOCK": "Local reader state is unavailable. Check the local state files.",
+        "LOCAL_DATABASE_KEY_REQUIRED": "No credentials are available for this account. Check that WeCom is signed in and its local data is accessible.",
+        "PROFILE_CHANGED_NO_RETRY": "WeCom is switching accounts. Try enabling again shortly.",
+        "LOCAL_DATABASE_CONFIGURATION_REQUIRED": "No local WeCom account found. Sign in on this computer and re-enable the extension.",
+        "LOCAL_DATABASE_DIRECTORY_MISMATCH": "Local data does not match the saved account. Check the account signed in to WeCom.",
+        "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "The signed-in account or data folder changed. Re-enable the extension.",
+        "LOCAL_PROFILE_ENOENT": "Sign in to WeCom before enabling the extension.",
+        "LOCAL_PROFILE_EPERM": "Cannot read WeCom data. Check file permissions.",
+        "LOCAL_PROFILE_EACCES": "Cannot read WeCom data. Check file permissions.",
+        "NATIVE_BINARY_CHANGED": "This WeCom version is unverified. Initial setup was not attempted.",
+        "VID_CLIENT_VERSION_CHANGED": "This WeCom version is unverified. Initial setup was not attempted.",
+        "SERVER_REJECTED": "WeCom rejected initial setup. Check that you are signed in.",
+        "TRANSPORT_FAILED_NO_RETRY": "Setup could not finish. Check your network and try again.",
+        "TRANSPORT_TIMEOUT_NO_RETRY": "Setup timed out. Check your network and try again.",
+        "INVALID_BASE64_KEY": "The saved credentials are invalid. Check the account signed in to WeCom."
       }
     }
   },

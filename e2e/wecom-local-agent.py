@@ -1,6 +1,7 @@
 import argparse,base64,importlib.util,json,os,signal,socket,sqlite3,subprocess,threading,time,hashlib,shlex
 from pathlib import Path
 import presentation_fixture
+import message_content_fixture
 spec=importlib.util.spec_from_file_location('send_fixture',Path(__file__).with_name('wecom-local-send.py'))
 base=importlib.util.module_from_spec(spec);spec.loader.exec_module(base)
 fixture=base.fixture
@@ -27,10 +28,12 @@ def main():
  with socket.socket() as listener:listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
  fake=root/'codex-local-agent.cjs';fake.write_bytes(Path(__file__).with_name('fixtures').joinpath('codex-local-agent.cjs').read_bytes())
  codex=root/'codex';codex.write_text('#!/bin/sh\nexec '+shlex.quote(str(runtime/'bun'))+' '+shlex.quote(str(fake))+' "$@"\n');codex.chmod(0o700)
- script=root/'send-script';script.write_text('#!/usr/bin/python3\nimport hashlib,json,sys\nfrom pathlib import Path\np=Path('+repr(str(root/'submissions.jsonl'))+')\nrequest=json.load(sys.stdin)\nif "imagePath" in request:request["sha256"]=hashlib.sha256(Path(request["imagePath"]).read_bytes()).hexdigest()\nwith p.open("a") as f:f.write(json.dumps(request)+"\\n")\n');script.chmod(0o700)
+ script=root/'send-script';script.write_text('#!/usr/bin/python3\nimport hashlib,json,sys\nfrom pathlib import Path\np=Path('+repr(str(root/'submissions.jsonl'))+')\nrequest=json.load(sys.stdin)\nif "filePath" in request:request["sha256"]=hashlib.sha256(Path(request["filePath"]).read_bytes()).hexdigest()\nwith p.open("a") as f:f.write(json.dumps(request)+"\\n")\n');script.chmod(0o700)
  fixture.write_config(home,port,target,codex=codex);fixture.write_credentials(home)
  if args.only_payments:
-  config=json.loads((home/'aicat.yaml').read_text());config.pop('roomDefaults');(home/'aicat.yaml').write_text(json.dumps(config))
+  config=json.loads((home/'aicat.yaml').read_text())
+  config['roomDefaults'].pop('automatic')
+  (home/'aicat.yaml').write_text(json.dumps(config))
  plain=root/'plain.db';db=sqlite3.connect(plain,check_same_thread=False);lock=threading.RLock()
  db.executescript('PRAGMA page_size=4096;PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE message_table(message_id INTEGER PRIMARY KEY,server_id INTEGER,sequence INTEGER,sender_id INTEGER,conversation_id TEXT,content_type INTEGER,send_time INTEGER,flag INTEGER,content BLOB,client_id TEXT,extra_content BLOB);')
  sequence=0
@@ -81,9 +84,10 @@ def main():
     for row in rows[handled:]:
      assert row['searchName'] in ('小虾新备注','ai.externalmember','企微群')
      reply_room={'ai.externalmember':external_chat,'企微群':group_chat}.get(row['searchName'],chat)
-     if 'imagePath' in row:
+     if 'filePath' in row:
       if not (root/'skip-image-echo').exists():
-       insert('',room=reply_room,own=True,typ=4)
+       image_md5=hashlib.md5(Path(row['filePath']).read_bytes()).hexdigest()
+       insert(fixture.media_envelope(1,image_md5),room=reply_room,own=True,typ=14)
      else:
       if 'delayed-echo' in row['text'] and not release_echo.wait(25):raise AssertionError('delayed echo was not released')
       insert(row['text'],room=reply_room,own=True)
@@ -135,7 +139,7 @@ def main():
     check(kind+' '+str(typ)+' keeps verified fields through encrypted DB, Room and Agent',stored['msgtype']==kind and incoming['msgtype']==kind and stored[kind]==body and incoming[kind]==body and 'text' not in stored and 'text' not in incoming)
     payment_settled()
    check('new admitted direct Room processes payment without manually enabling automation',fixture.room_of(port,chat)['settings']['automatic'])
-   check('payment instructions distinguish pending, received and unknown redpacket claim status',any('transfer.status=pending' in x.get('params',{}).get('developerInstructions','') and '红包未提供领取状态或金额时不要猜测' in x.get('params',{}).get('developerInstructions','') for x in trace()))
+   check('payment instructions distinguish pending, received and unknown redpacket claim status',any('transfer.status=pending' in x.get('params',{}).get('developerInstructions','') and '平台消息不代表你已执行收款或业务充值' in x.get('params',{}).get('developerInstructions','') for x in trace()))
    count=len(tasks());sent=len(submissions());own=insert(transfer(2,2000),typ=589,own=True)
    wait(lambda:any(m['local_id']==own for m in contexts()),'own receipt persisted');payment_settled()
    check('own collection receipt is preserved without triggering a reply loop',len(tasks())==count and len(submissions())==sent and next(m for m in contexts() if m['local_id']==own)['transfer']['status']=='received')
@@ -196,6 +200,13 @@ def main():
    external_card=card_fields('native-external-link',wire(1,external_url.encode())+wire(2,preview.encode())+wire(3,b'')+wire(4,external_desc.encode()))
    feed_url='https://channels.weixin.qq.com/finder-preview/pages/feed?eid=export%2Ffixture&token=0'
    feed=card_fields('native-channels',wire(1,feed_url.encode())+wire(2,preview.encode())+wire(3,'[视频号]测试视频\n完整说明'.encode())+wire(4,'测试作者'.encode()))
+   request=insert('帮我总结下这个视频讲的技术')
+   wait(lambda:completed(request),'video summary follow-up reaches the Agent')
+   check('video summary follow-up reaches the Room Agent with Channels playback guidance',
+         agent_message(request)['text']['content']=='帮我总结下这个视频讲的技术'
+         and any(frame.get('method') in ('thread/start','thread/resume')
+                 and all(term in frame['params']['developerInstructions'] for term in ('roomid: '+room_id,'sphfeed','播放原卡片'))
+                 for frame in trace()))
    weapp_card=card_fields('native-weapp',wire(107,wire(1,b'gh_fixture@app')+wire(7,'测试小程序卡片'.encode())+wire(8,'测试小程序说明'.encode())+wire(10,'企业微盘'.encode())),typ=78)
    shop_url='https://channels.weixin.qq.com/shop?productId=1'
    shop_card=card_fields('native-shop',wire(8,preview.encode())+wire(9,'测试课程'.encode())+wire(13,'测试店铺'.encode())+wire(50,wire(2,shop_url.encode())),typ=597)
@@ -222,17 +233,18 @@ def main():
    check('native external link with field 2 cover exposes its exact original URL and multiline description',external_card['msgtype']=='link' and external_card['action']=='send' and external_card['link']=={'title':'','description':external_desc,'link_url':external_url,'image_url':preview} and 'text' not in external_card and 'media_status' not in external_card)
    check('weapp card exposes official weapp fields without synthetic text',weapp_card['msgtype']=='weapp' and weapp_card['weapp']=={'title':'测试小程序卡片','description':'测试小程序说明','username':'gh_fixture@app','displayname':'企业微盘'} and 'text' not in weapp_card and 'media_status' not in weapp_card)
    check('shop card and wedrive card expose link fields without synthetic text',shop_card['msgtype']=='link' and shop_card['link']=={'title':'测试课程','description':'测试店铺','link_url':shop_url,'image_url':preview} and wedrive_card['msgtype']=='link' and wedrive_card['link']=={'title':'演示.mp4','description':'7 MB','link_url':wedrive_url,'image_url':preview} and 'text' not in shop_card and 'text' not in wedrive_card)
-   check('mixed message exposes ordered image and text items without top-level text',mixed_card['msgtype']=='mixed' and mixed_card['mixed']=={'item':[{'type':'image','content':json.dumps({'md5sum':mixed_md5,'filesize':12345},separators=(',',':'))},{'type':'text','content':json.dumps({'content':'看看这个图片'},ensure_ascii=False,separators=(',',':'))}]} and 'text' not in mixed_card)
-   check('chatrecord exposes title and nested text item without top-level text',record_card['msgtype']=='chatrecord' and record_card['chatrecord']=={'title':'Group Chat History','item':[{'type':'ChatRecordText','msgtime':1788573901,'content':json.dumps({'content':'转发文本内容'},ensure_ascii=False,separators=(',',':')),'from_chatroom':False}]} and 'text' not in record_card)
+   check('mixed message exposes ordered image and text items without top-level text',mixed_card['msgtype']=='mixed' and mixed_card['mixed']=={'item':[{'type':'image','content':json.dumps({'md5sum':mixed_md5,'filesize':12345,'media_id':time.strftime('%Y-%m')+':'+mixed_md5},separators=(',',':'))},{'type':'text','content':json.dumps({'content':'看看这个图片'},ensure_ascii=False,separators=(',',':'))}]} and 'text' not in mixed_card)
+   check('chatrecord exposes title and nested text item without top-level text',record_card['msgtype']=='chatrecord' and record_card['chatrecord']=={'title':'Group Chat History','item':[{'type':'ChatRecordText','msgtime':1788573901,'content':json.dumps({'content':'转发文本内容'},ensure_ascii=False,separators=(',',':'))}]} and 'text' not in record_card)
    check('official news and live pushes expose info.item without top-level text',news_card['msgtype']=='news' and news_card['info']=={'item':[{'title':'版本更新','description':'新功能说明','url':news_url,'picurl':preview}]} and live_card['msgtype']=='news' and live_card['info']=={'item':[{'title':'功能讲解','description':'联合发布','url':live_url,'picurl':preview}]} and 'text' not in news_card and 'text' not in live_card)
    check('system notifications expose structured info without synthetic text',stats_card['msgtype']=='system' and stats_card['info']=={'title':'联系客户统计 12.2','description':'总客户18位，新增客户1位，收款0元','item':[{'title':'高意向客户','value':'2'}],'url':news_url} and collect_card['msgtype']=='system' and collect_card['info']=={'title':'收款通知：你已收款1.00元','description':'今日我收款2笔，共2.00元','amount_fen':100,'source':'收款单'} and mail_notice['msgtype']=='system' and mail_notice['info']=={'title':'账户验证','description':'请验证邮箱','from':'noreply@example.invalid','to':'user@example.invalid'} and refund_notice['msgtype']=='system' and refund_notice['info']=={'title':'已成功退款','amount_fen':28800} and perm_notice['msgtype']=='system' and perm_notice['info']=={'title':'管理员已配置权限','description':'可使用客户群工具'} and all('text' not in row and 'media_status' not in row for row in (stats_card,collect_card,mail_notice,refund_notice,perm_notice)))
+   message_content_fixture.verify(card_fields, insert, wait, completed, agent_message, check, wire, wire_varint, base.native_proto, fixture.mcp_call, home, port, room_id, root, fixture.media_envelope)
    request=insert('收藏引用文章',extra=quote('native-article'))
    wait(lambda:completed(request) and echoed('自动回复 '+source_url),'Agent follows reply_to to the native article URL')
    request=insert('收藏引用文章',extra=quote('native-external-link'))
    wait(lambda:completed(request) and echoed('自动回复 '+external_url),'Agent follows reply_to to the native external link URL')
    for label,payload in [('preview only',heading+thumb),('preview as target',wire(1,preview.encode())+heading),('ambiguous target',article_link+wire(1,b'https://example.org/other')+thumb),('invalid target',wire(1,b'javascript:alert(1)')+thumb)]:
     partial=card_fields(label,payload)
-    check(label+' omits text and exposes only preview image without article link',partial['msgtype']=='link' and partial['link']['link_url']=='' and partial['link']['image_url']==preview and 'text' not in partial and 'media_status' not in partial)
+    check(label+' preserves an explicit URL and never invents an article link',partial['msgtype']=='link' and partial['link']['link_url']==(preview if label=='preview as target' else '') and partial['link']['image_url']==preview and 'text' not in partial and 'media_status' not in partial)
    request=insert('存到我的知识库',extra=quote('preview only'))
    wait(lambda:completed(request) and echoed('要收藏这张图片，还是发文章链接或正文？'),'preview clarification reaches the outgoing channel')
    check('Agent received the confirmation rule in trusted Room instructions',any('得到答复前不要写入知识库' in frame.get('params',{}).get('developerInstructions','') for frame in trace()))
@@ -366,7 +378,6 @@ def main():
   group_unremarked=insert('group-remark unremarked',room=group_chat,sender=unremarked_peer);wait(lambda:completed(group_unremarked),'group unremarked sender');settled()
   check('group Agent inputs use each actual sender and omit remarks for display names alone',agent_message(group_external)['sender_remark']==external_remark and agent_message(group_unremarked)['from']==unremarked_peer and 'sender_remark' not in agent_message(group_unremarked))
   mark=len(trace())
-  old_position=cursor()['position']
   second_log=home/'rooms'/fixture.room_of(port,external_chat)['id']/'context/messages.log'
   kept=second_log.with_suffix('.kept')
   second_log.rename(kept);second_log.mkdir()
@@ -375,19 +386,19 @@ def main():
   context_only=insert('own context only',own=True,flush=False)
   last_part=insert('batch hold-agent',flush=False)
   ignored_batch=insert('unmatched group text',room=group_chat)
-  wait(lambda:any(external_chat in row.get('error','') for row in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'room publish failed')), 'second Room fails')
-  first_history=home/'rooms'/room_id/'context/messages.log'
-  check('failure in the second Room leaves first Room rows on disk, the cursor unchanged and no Agent handoff',
-        cursor()['position']==old_position and any(m['local_id']==last_part for m in lines(first_history))
-        and not any(e.get('method') in ('turn/start','turn/steer') for e in trace()[mark:]))
+  wait(lambda:completed(last_part,'running') and int(cursor()['position'])>=int(ignored_batch),'healthy Rooms complete publish')
   second_log.rmdir();kept.rename(second_log)
-  wait(lambda:completed(other) and completed(last_part,'running') and int(cursor()['position'])>=int(ignored_batch),'batch delivered to both Rooms')
   def batch_inputs():
    return [[m['msgid'].removeprefix('wecom-local:') for m in json.loads(e['params']['input'][0]['text'])['trigger_messages']]
            for e in trace()[mark:] if e.get('method') in ('turn/start','turn/steer')]
-  check('one ordered Agent input per matching Room, all unmatched messages retained as context',
-        sorted(batch_inputs())==sorted([[first_part,last_part],[other]]) and
+  check('one Room write failure is logged once while healthy Rooms retain context and dispatch in order',
+        [row['room'] for row in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'room message write failed')]==[external_chat] and
+        batch_inputs()==[[first_part,last_part]] and
         all(any(m['local_id']==i for m in contexts()) for i in [context_only,ignored_batch]))
+  next_other=insert('next Room request',room=external_chat)
+  wait(lambda:completed(next_other),'next message reaches the restored Room')
+  check('the failed message is neither written nor dispatched after storage is restored',
+        all(m['local_id']!=other for m in lines(second_log)) and batch_inputs()==[[first_part,last_part],[next_other]])
   follow_one=insert('batch followup',flush=False)
   follow_two=insert('release batch')
   wait(lambda:completed(follow_two) and completed(first_part),'next batch steered into active turn')
@@ -398,18 +409,17 @@ def main():
   receipt=next(r['result'] for r in trace()[mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_send')
   submission=submissions()[-1]
   expected=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=')
-  check('Agent sends one Room image with the correct bytes and receives confirmation from the outgoing WeCom database row',
+  check('Agent sends one Room image with the correct bytes and returns the script execution result',
         len(submissions())==before+1 and submission['searchName']=='小虾新备注' and submission['sha256']==hashlib.sha256(expected).hexdigest()
-        and receipt['result']['confirmation']=='client_database'
-        and any(row.get('self') and row['msgid']==receipt['result']['messageId'] for row in contexts())
-        and Path(submission['imagePath']).resolve()==(home/'rooms'/room_id/'回复.png').resolve()
-        and Path(submission['imagePath']).read_bytes()==expected)
+        and receipt['result']['confirmation']=='client_script' and 'messageId' not in receipt['result']
+        and Path(submission['filePath']).resolve()==(home/'rooms'/room_id/'回复.png').resolve()
+        and Path(submission['filePath']).read_bytes()==expected)
   (root/'skip-image-echo').touch()
   before=len(submissions());mark=len(trace())
   unconfirmed=insert('发一张图');wait(lambda:completed(unconfirmed),'image without a database echo')
   failed_receipt=next(r['result'] for r in trace()[mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_send')
-  check('An image without an outgoing platform row remains unknown and is never resent by the plugin',
-        failed_receipt['status']=='unknown' and len(submissions())==before+1)
+  check('An image returns the script execution result without waiting for an outgoing database row',
+        failed_receipt['status']=='sent' and failed_receipt['result']['confirmation']=='client_script' and len(submissions())==before+1)
   gif_bytes=base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')
   gif_hash=hashlib.md5(gif_bytes).hexdigest()
   cached_gif=root/'image-cache'/time.strftime('%Y-%m')/(gif_hash+'_HD')/'group-animation'

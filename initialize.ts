@@ -1,7 +1,8 @@
+import {loadProfile, signature, stable} from "./client-profile";
+import {windowsContext} from "./windows-client";
+export {loadProfile};
 import { createDecipheriv, createHash, randomInt } from "node:crypto";
 import {
-  readFileSync,
-  statSync,
   existsSync,
   mkdtempSync,
   writeFileSync,
@@ -15,9 +16,6 @@ import { openDatabase } from "./sqlite";
 import {
   MAX,
   fail,
-  parse,
-  integer,
-  bytes,
   request,
   response,
   type KeyContext,
@@ -25,24 +23,6 @@ import {
 
 const binaryHash =
   "079eabdc95281c62b4daf7f431124dff53caf5d11ccbe1f8715b2b2f56a4daf2";
-function signature(path: string): string {
-  const s = statSync(path, { bigint: true });
-  return [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
-}
-function stable(path: string, limit = 128 * 1024 * 1024): Buffer {
-  const before = signature(path);
-  if (statSync(path).size > limit) fail("SOURCE_SIZE");
-  const data = readFileSync(path);
-  if (!data.equals(readFileSync(path)) || signature(path) !== before)
-    fail("SOURCE_CHANGED_NO_RETRY");
-  return data;
-}
-function base64(value: unknown): Buffer {
-  if (typeof value !== "string" || value.length > MAX) fail("BASE64_FORMAT");
-  const data = Buffer.from(value, "base64");
-  if (data.toString("base64") !== value) fail("BASE64_FORMAT");
-  return data;
-}
 export function configKey(binary: Buffer): Buffer {
   if (createHash("sha256").update(binary).digest("hex") !== binaryHash)
     fail("NATIVE_BINARY_CHANGED");
@@ -94,61 +74,12 @@ export function decryptConfig(data: Buffer, key: Buffer): any {
     plain.fill(0);
   }
 }
-export function loadProfile(
-  root = homedir(),
-  onStage = (_stage: string) => {},
-) {
-  onStage("LOCAL_PROFILE");
-  const container = join(root, "Library/Containers/com.tencent.WeWorkMac/Data");
-  const profiles = join(container, "Documents/Profiles");
-  const selection = json(stable(join(profiles, "setting.json"))).CurrentProfile;
-  if (typeof selection !== "string" || !/^[0-9a-f]{32}$/i.test(selection))
-    fail("PROFILE_SELECTOR");
-  const document = json(stable(join(profiles, selection, "io_data.json")));
-  const login = parse(base64(document.login_keys)),
-    user = parse(base64(document.user_info));
-  const vid = integer(login, 1),
-    gid = integer(user, 24),
-    corpid = integer(user, 13);
-  if (
-    vid !== integer(user, 1) ||
-    vid <= 0n ||
-    gid <= 0n ||
-    corpid <= 0n ||
-    vid === gid
-  )
-    fail("VID_PROFILE_IDENTITY_MISMATCH");
-  const [device, sk2, hkey, ticket] = [6, 12, 14, 16].map((n) =>
-    bytes(login, n),
-  );
-  if (
-    device.length !== 36 ||
-    sk2.length !== 16 ||
-    hkey.length !== 16 ||
-    !ticket.length
-  )
-    fail("VID_SAVED_CREDENTIAL_FORMAT");
-  const data = join(container, "Library/Application Support/WXWork/Data");
-  if (json(stable(join(profiles, "setting.json"))).CurrentProfile !== selection)
-    fail("PROFILE_CHANGED_NO_RETRY");
-  return {
-    vid,
-    gid,
-    corpid,
-    device,
-    sk2,
-    hkey,
-    ticket,
-    data,
-    profiles,
-    selection,
-  };
-}
 export function loadContext(
   root = homedir(),
   onStage = (_stage: string) => {},
 ): KeyContext {
   const profile = loadProfile(root, onStage);
+  if (process.platform === "win32") return windowsContext(profile, onStage);
   onStage("CLIENT_BINARY");
   const app = "/Applications/企业微信.app/Contents";
   const key = configKey(stable(join(app, "MacOS/企业微信"), 512 * 1024 * 1024));
@@ -348,7 +279,7 @@ if (import.meta.main) {
         JSON.stringify({
           accountId: String(profile.vid),
           dataDir: join(profile.data, String(profile.vid), "Data"),
-          imageCacheDirectory: join(profile.profiles, profile.selection, "Caches", "Images"),
+          imageCacheDirectory: profile.imageCacheDirectory,
         }) + "\n",
       );
       process.exit(0);

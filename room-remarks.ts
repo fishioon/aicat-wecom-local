@@ -1,8 +1,7 @@
 import path from "node:path";
-import type { Database } from "bun:sqlite";
 import { directRoomPeer, isGroupRoom, isSystemRoom, nativeUserID } from "./content";
 import type { LocalConfig } from "./source";
-import { openDatabase } from "./sqlite";
+import { openDatabase, type Database } from "./sqlite";
 
 export const colleagueRemarkSQL = "SELECT remark_name FROM colleague_remark_table WHERE user_id=?";
 export const externalRemarkSQL = "SELECT remarks,real_remarks FROM external_user_relation_v3 WHERE user_id=?";

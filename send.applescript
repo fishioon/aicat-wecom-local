@@ -8,12 +8,11 @@ set targetName to (req's objectForKey:"searchName") as text
 set bodyText to ""
 if (req's objectForKey:"text") is not missing value then set bodyText to (req's objectForKey:"text") as text
 if targetName is "" then error "INVALID_SEND_REQUEST"
-set imagePath to req's objectForKey:"imagePath"
-set sendingImage to imagePath is not missing value
-if sendingImage then
-    set imagePath to imagePath as text
-    set imageObject to current application's NSImage's alloc()'s initWithContentsOfFile:imagePath
-    if imageObject is missing value then error "LOCAL_SEND_IMAGE_UNREADABLE"
+set filePath to req's objectForKey:"filePath"
+set sendingFile to filePath is not missing value
+if sendingFile then
+    set filePath to filePath as text
+    set fileURL to current application's NSURL's fileURLWithPath:filePath
 end if
 
 set the clipboard to targetName
@@ -31,17 +30,15 @@ tell application "System Events"
     delay 1
     key code 36
     delay 2
-    if sendingImage then
+    if sendingFile then
         set pasteboard to current application's NSPasteboard's generalPasteboard()
         pasteboard's clearContents()
-        set imageData to imageObject's TIFFRepresentation()
-        if imageData is missing value then error "LOCAL_SEND_IMAGE_UNREADABLE"
-        set wroteImage to pasteboard's setData:imageData forType:(current application's NSPasteboardTypeTIFF)
-        if not (wroteImage as boolean) then error "LOCAL_SEND_IMAGE_CLIPBOARD_FAILED"
+        set wroteFile to pasteboard's writeObjects:{fileURL}
+        if not (wroteFile as boolean) then error "LOCAL_SEND_FILE_CLIPBOARD_FAILED"
     else if bodyText is not "" then
         set the clipboard to bodyText
     end if
-    if sendingImage or bodyText is not "" then
+    if sendingFile or bodyText is not "" then
         delay 0.5
         keystroke "a" using command down
         key code 51

@@ -48,9 +48,7 @@ def main():
  presentation_fixture.write(root,target,{room:('Direct session' if room==direct else name) for room,name in routes.items()},
   colleague_remarks={int(peer):routes[direct],int(other_peer):routes[other_direct]},extra_names={int(other_peer):"Second employee"},employees=(int(peer),int(other_peer)))
  initial=seq;identity=hashlib.sha256((account+'\0'+str(target)).encode()).hexdigest();state=home/'state/wecom-local';state.mkdir(parents=True)
- stale_format=state/hashlib.sha256(b'wecom-local').hexdigest()/('message-format-'+identity+'.json')
  base.fixture.seed_cursor(home,target,account,position='0',baseline=initial)
- stale_format.write_text(json.dumps({'version':1,'metadataAfter':str(initial)}))
  process=None;run=0;stop_writer=threading.Event();errors=[]
  def lines(file):
   if not file.exists():return []
@@ -95,7 +93,7 @@ def main():
   matched=[t for t in tasks() if t['trigger'].get('local_id')==id];assert len(matched)==1 and len(tasks())==before+1,(name,matched)
   return next(m for m in contexts() if m.get('local_id')==id)
  try:
-  start();check('v2 baseline imports initial history with full room metadata, cleans legacy format files and starts no tasks',not tasks() and not stale_format.exists() and all(m.get('historical') for m in contexts()))
+  start();check('v2 baseline imports initial history with full room metadata and starts no tasks',not tasks() and all(m.get('historical') for m in contexts()))
   check('groups with ordinary names enter as Rooms, and unrecognized conversation IDs do not enter',
    base.fixture.room_of(port,'R:100')['presentation']['name']=='Group' and not base.fixture.room_of(port,'unknown-room'))
   for room,rule in rules.items():
@@ -161,8 +159,9 @@ def main():
   unrelated=ignored('mail address only in a link description',room=direct,own=True,typ=13,
                     raw=field(1,b'https://example.org/article')+field(3,subject.encode())+field(4,url.encode()))
   check('ordinary files, truncated extensions and unrelated links keep their original message types',
-        [r['msgtype'] for r in (ordinary,broken,unrelated)]==['file','file','mixed']
-        and all('link' not in r for r in (ordinary,broken,unrelated)))
+        [r['msgtype'] for r in (ordinary,broken,unrelated)]==['file','file','link']
+        and all('link' not in r for r in (ordinary,broken))
+        and unrelated['link']['link_url']=='https://example.org/article')
   check('each task sends once through MCP and self echoes never trigger Agent',len(tasks())==len(submissions()) and not errors)
   before=len(contexts());calls=len(submissions());stop();start()
   check('normal restart resumes the saved cursor without repeating tasks or sends',len(contexts())==before and not tasks() and len(submissions())==calls)

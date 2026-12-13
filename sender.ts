@@ -1,7 +1,20 @@
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-type Payload = { text: string } | { imagePath: string };
+function clientCommand() {
+  if (process.platform === "win32") {
+    const system = process.env.SystemRoot;
+    if (!system || !path.isAbsolute(system)) throw Error("LOCAL_SEND_CLIENT_UNAVAILABLE");
+    return [
+      path.join(system, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+      "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "RemoteSigned",
+      "-File", fileURLToPath(new URL("./send.ps1", import.meta.url)),
+    ];
+  }
+  return ["/usr/bin/osascript", fileURLToPath(new URL("./send.applescript", import.meta.url))];
+}
+
+type Payload = { text: string } | { filePath: string };
 
 export class Sender {
   private closed = false;
@@ -37,8 +50,8 @@ export class Sender {
     let payloads: Payload[];
     if (data.msgtype === "text" && typeof data.text?.content === "string" && data.text.content.trim()) {
       payloads = segments(data.text.content, 4000).map((text) => ({ text }));
-    } else if (data.msgtype === "image" && typeof data.image?.path === "string" && path.isAbsolute(data.image.path)) {
-      payloads = [{ imagePath: data.image.path }];
+    } else if (data.msgtype === "file" && typeof data.file?.path === "string" && path.isAbsolute(data.file.path)) {
+      payloads = [{ filePath: data.file.path }];
     } else {
       throw Error("INVALID_SEND_REQUEST");
     }
@@ -56,15 +69,11 @@ export class Sender {
 
   private async run(target: string, payload?: Payload) {
     if (this.closed) throw Error("LOCAL_SENDER_CLOSED");
-    const command = this.script
-      ? [this.script]
-      : [
-          "/usr/bin/osascript",
-          fileURLToPath(new URL("./send.applescript", import.meta.url)),
-        ];
+    const command = this.script ? [this.script] : clientCommand();
     if (this.script && !path.isAbsolute(this.script))
       throw Error("INVALID_SEND_SCRIPT");
     const child = Bun.spawn(command, {
+      windowsHide: true,
       stdin: new Response(JSON.stringify({ searchName: target, ...payload })),
       stdout: "ignore",
       stderr: "pipe",
@@ -81,7 +90,7 @@ export class Sender {
         let detail = await diagnostics;
         if (payload) {
           const isText = "text" in payload;
-          detail = detail.split(isText ? payload.text : payload.imagePath).join(isText ? "<text>" : "<image>");
+          detail = detail.split(isText ? payload.text : payload.filePath).join(isText ? "<text>" : "<file>");
         }
         detail = detail.split(target)
           .join("<target>")
