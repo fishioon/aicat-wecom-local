@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { directRoomPeer, isGroupRoom, systemAppID } from "./content";
-import { colleagueRemarkSQL, externalRemarkSQL } from "./room-remarks";
+import { colleagueRemarkSQL, directSearchTarget, externalRemarkSQL } from "./room-remarks";
 import { openDatabase, type Database } from "./sqlite";
 import type { LocalConfig } from "./source";
 
 type Person = { name: string; avatar: string };
 export type Presentation = { roomid: string; name: string; avatar: string; kind: string; members: Record<string, Person> };
+type RoomProfile = { senders: string; value: Presentation; searchName: string };
 const text = (value: unknown) => typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
 function avatar(value: unknown) {
   if (typeof value !== "string" || value.length > 4096) return "";
@@ -24,16 +25,42 @@ export class PresentationReader {
   private signature = "";
   private cached: Presentation[] = [];
   private profilesSignature = "";
-  private byRoom = new Map<string, { senders: string; value: Presentation }>();
+  private byRoom = new Map<string, RoomProfile>();
   constructor(private config: LocalConfig) {}
-  read(messages: Database): Presentation[] {
+  conversationName(messages: Database, roomid: string, groups: ReadonlyMap<string, string>) {
+    const peer = directRoomPeer(roomid, this.config.accountId);
+    if (peer) return directSearchTarget(this.config, peer);
+    const name = groups.get(roomid);
+    if (!name) return "";
+    this.read(messages, groups);
+    const key = name.toLowerCase();
+    for (const [id, profile] of this.byRoom) {
+      if (id !== roomid && profile.searchName.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+    }
+    for (const [id, remark] of groups) {
+      if (id !== roomid && remark.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+    }
+    const sessions = openDatabase(path.join(this.config.dataDir, "session.db"), this.config.key);
+    try {
+      const names = sessions.query<{ id: string; name: string }>("SELECT id,name FROM conversation_table WHERE id LIKE 'R:%' AND name<>''");
+      for (const row of names.iterate()) {
+        if (row.id !== roomid && text(row.name).toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+      }
+    } finally {
+      sessions.close();
+    }
+    return name;
+  }
+
+  read(messages: Database, groups: ReadonlyMap<string, string>): Presentation[] {
     const files = ["message.db", "user.db", "session.db", "user_extend.db"].flatMap(name => [name, name + "-wal"]);
     const stamps = files.map(name => {
       try { const s = fs.statSync(path.join(this.config.dataDir, name), { bigint: true }); return `${s.ino}:${s.size}:${s.mtimeNs}`; }
       catch { return ""; }
     });
-    const signature = JSON.stringify(stamps);
-    const profilesSignature = JSON.stringify(stamps.slice(2));
+    const groupNames = [...groups];
+    const signature = JSON.stringify([stamps, groupNames]);
+    const profilesSignature = JSON.stringify([stamps.slice(2), groupNames]);
     if (signature === this.signature) return this.cached;
     const opened: Database[] = [];
     const open = (name: string) => {
@@ -51,8 +78,9 @@ export class PresentationReader {
         return { name: text(colleague?.remark_name) || text(external?.real_remarks) || text(external?.remarks) || text(user?.name) || text(user?.english_name) || text(robot?.name), avatar: avatar(user?.avator_url || robot?.head_url) };
       };
       const result: Presentation[] = [];
-      const next = new Map<string, { senders: string; value: Presentation }>();
-      const rooms = rows(messages, "SELECT DISTINCT conversation_id AS id FROM message_table LIMIT 5000");
+      const next = new Map<string, RoomProfile>();
+      const rooms = rows(messages, "SELECT DISTINCT conversation_id AS id FROM message_table LIMIT 5000")
+        .filter(({ id }) => !isGroupRoom(id) || groups.has(id));
       const sendersByRoom = new Map<string, Set<string>>(rooms.map(({ id }) => [id, new Set()]));
       const recent = messages.query<{ room: string; sender: bigint }, []>(`
         SELECT conversation_id AS room, sender_id AS sender FROM message_table
@@ -91,12 +119,11 @@ export class PresentationReader {
         while (Buffer.byteLength(JSON.stringify(members)) > 200 * 1024) delete members[Object.keys(members).at(-1)!];
         const group = isGroupRoom(roomid);
         const appID = systemAppID(roomid);
-        const fallback = group
-          ? Object.entries(members).filter(([id,p]) => id !== this.config.accountId && p.name).slice(0,3).map(([,p]) => p.name).join("、")
-          : appID ? `应用通知 · ${appID}` : "";
-        const value = { roomid, name: (peer ? members[peer]?.name : "") || text(session?.name) || fallback, avatar: avatar(session?.personal_room_avatar_url) || (peer ? members[peer]?.avatar : "") || "", kind: peer ? "direct" : group ? "group" : "system", members };
+        const fallback = appID ? `应用通知 · ${appID}` : "";
+        const searchName = group ? groups.get(roomid)! : (peer ? members[peer]?.name : "") || text(session?.name);
+        const value = { roomid, name: searchName || fallback, avatar: avatar(session?.personal_room_avatar_url) || (peer ? members[peer]?.avatar : "") || "", kind: peer ? "direct" : group ? "group" : "system", members };
         result.push(value);
-        next.set(roomid, { senders, value });
+        next.set(roomid, { senders, value, searchName });
       }
       this.byRoom = next;
       this.profilesSignature = profilesSignature;

@@ -108,6 +108,12 @@ export function nativeUserID(data: Uint8Array | null | undefined): string {
   return value && isUtf8(value) ? value.toString().trim() : "";
 }
 
+export function nativeWorkEmail(data: Uint8Array | null | undefined): string {
+  if (!data?.length) return "";
+  const value = protobuf(Buffer.from(data))?.find(field => field.number === 84 && field.data?.length)?.data;
+  return value?.toString("utf8") ?? "";
+}
+
 export function textSegments(data: Buffer):
   | {
       text: string;

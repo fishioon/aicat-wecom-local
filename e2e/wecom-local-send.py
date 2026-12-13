@@ -62,16 +62,22 @@ def main():
     db.executescript('PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE message_table(message_id INTEGER PRIMARY KEY,server_id INTEGER,sequence INTEGER,sender_id INTEGER,conversation_id TEXT,content_type INTEGER,send_time INTEGER,flag INTEGER,content BLOB);')
     test_room = 'S:9007199254740995_9007199254740997'
     unnamed_room = 'S:9007199254740995_9007199254740998'
-    def write_contacts(unnamed_remark=None):
-        remarks = {9007199254740997:'ai.唯一测试会话'}
-        presentation_fixture.write(root, target, {test_room:'唯一测试会话', 'MAIL':'企业邮箱', 'Y:10115':'对外收款'}, colleague_remarks=remarks, employees=tuple(remarks),
+    group_room = 'R:100'
+    email='peer+local@example.test'
+    peer=9007199254740997
+    coworker=9007199254740999
+    def write_contacts(unnamed_remark=None, group_name='', work_emails=None, remark='ai.唯一测试会话'):
+        remarks = {peer:remark}
+        if work_emails is None: work_emails={peer:[email]}
+        presentation_fixture.write(root, target, {test_room:'唯一测试会话', group_room:group_name, 'MAIL':'企业邮箱', 'Y:10115':'对外收款'}, colleague_remarks=remarks,
+                                   employees=(peer,coworker),extra_names={coworker:'未建会话同事'},work_emails=work_emails,
                                    external_remarks={9007199254740998: ('', unnamed_remark or '')})
-    write_contacts()
-    (target / 'session.db').unlink()
+    write_contacts(work_emails={})
     next_id = 1
-    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False, raw=None):
+    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False, raw=None, sender_id=None):
         nonlocal next_id
-        sender_id = 9007199254740995 if outgoing else (int(room.rsplit('_', 1)[1]) if room.startswith('S:') else 0)
+        if sender_id is None:
+            sender_id = 9007199254740995 if outgoing else (int(room.rsplit('_', 1)[1]) if room.startswith('S:') else 0)
         db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id,next_id,sender_id,room,typ,int(time.time()),flag,raw if raw is not None else native_proto(text)))
         next_id += 1
         db.commit()
@@ -121,29 +127,114 @@ def main():
     def send(text, room=None):
         arguments={'target_room_id':room or room_id,'text':text}
         return fixture.mcp_call(home,port,'messages_send',arguments)
+    def blocked(room, code):
+        before=len(submitted())
+        receipt=send('must not reach the script',room)
+        errors=fixture.runtime_events(home/'logs/aicat.log','message send failed')
+        return (receipt.get('status')!='sent' and len(submitted())==before
+                and any(e.get('request')==receipt['id'] and code in e.get('error','') for e in errors))
     try:
         start()
         room_id=fixture.room_of(port,test_room)['id']
         check('missing or wrong MCP authentication cannot execute sender',fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},False)['httpStatus']==401 and fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},'wrong')['httpStatus']==401 and not submitted())
-        missing=send('no conversation name')
-        check('conversation without a name in the client database returns a non-sent receipt and never runs the script',missing.get('status')!='sent' and not submitted())
+        check('a missing employee mailbox logs the cause and does not fall back to the contact name or remark',
+              blocked(room_id,'LOCAL_SEND_EMAIL_MISSING') and not submitted())
         check('unknown target Room and empty text are rejected before scripts',send('x',room='0'*64).get('isError') and send('  ').get('isError') and not submitted())
         write_contacts('ai.临时可接入')
         wait(lambda:any(json.loads(p.read_text()).get('name')=='ai.唯一测试会话' for p in home.glob('rooms/*/presentation.json')),'conversation name')
         log_before=[m['msgid'] for m in contexts()]
         result=send('MCP reply 中文\n第二行')
-        check('authenticated messages_send runs the script once with the conversation name resolved by the plugin and returns client_script confirmation',result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result'] and submitted()==[{'searchName':'ai.唯一测试会话','text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
+        check('authenticated messages_send runs the script once with the mailbox resolved by the plugin and returns client_script confirmation',result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result'] and submitted()==[{'searchName':email,'text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
         check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room']==room_id and e['status']=='sent' for e in sent_log()))
+        skipped = insert('old group message',room=group_room,sender_id=peer)
+        wait(lambda:cursor()==next_id-1,'ignored unnamed group')
+        check('unmarked groups advance the cursor without creating a Room or importing history',
+              not fixture.room_of(port,group_room) and not any(m['msgid']==skipped for m in contexts()))
         again=send('MCP reply 中文\n第二行')
+        check('a group whose only sender is the employee does not block a private reply',
+              again.get('status')=='sent' and len(submitted())==2 and submitted()[1]==submitted()[0])
         check('each messages_send call sends exactly once without request deduplication',again['status']=='sent' and again['id']!=result['id'] and len(submitted())==2)
+        write_contacts('ai.临时可接入',group_name='ai.唯一测试会话')
+        presentation_fixture.snapshot(root, {group_room:'AI.invalid', 'R:101':'ai.', 'R:102':' ai.marked', 'R:103':'ai.  '})
+        for room in (group_room, 'R:101', 'R:102', 'R:103'):
+            insert('invalid remark',room=room,sender_id=peer)
+        wait(lambda:cursor()==next_id-1,'ignored public name and invalid remarks')
+        check('an ai. public name, uppercase prefix, leading space and empty suffix grant no access',
+              not any(m['roomid'].startswith('R:') for m in contexts()) and not fixture.room_of(port,group_room))
+        write_contacts('ai.临时可接入',group_name='ai.唯一测试会话',work_emails={})
+        check('the missing email error takes precedence even when another chat has the same title',
+              blocked(room_id,'LOCAL_SEND_EMAIL_MISSING'))
+        write_contacts('ai.临时可接入')
+        presentation_fixture.snapshot(root, {group_room:'ai.claws'})
+        allowed=insert('marked group message',room=group_room,sender_id=peer)
+        wait(lambda:(fixture.room_of(port,group_room) or {}).get('displayName')=='ai.claws' and cursor()==next_id-1,'private group remark')
+        group_id=fixture.room_of(port,group_room)['id']
+        check('an unnamed group uses its private remark and does not replay skipped messages',
+              [m['msgid'] for m in contexts() if m['roomid']==group_room]==[allowed])
+        presentation_fixture.snapshot(root, {group_room:'ai.唯一测试会话'})
+        check('a private group remark identical to a contact name blocks the ambiguous group send',
+              blocked(group_id,'LOCAL_SEND_TARGET_AMBIGUOUS'))
+        presentation_fixture.snapshot(root, {group_room:'ai.claws','R:104':'ai.CLAWS'})
+        check('duplicate group remarks block sends even when the other group has no history',
+              blocked(group_id,'LOCAL_SEND_TARGET_AMBIGUOUS'))
+        presentation_fixture.snapshot(root, {group_room:'ai.claws'})
         echo=insert('MCP reply 中文\n第二行',outgoing=True)
         wait(lambda:cursor()==next_id-1,'database echo')
         row=next(m for m in contexts() if m['msgid']==echo)
         check('later DB echo enters the Room as a self platform message from the bound account',row.get('self') and row['from']=='9007199254740995' and not row.get('historical'))
         stop();start()
-        check('restart resolves the same conversation name and does not repeat sends',len(submitted())==2)
+        check('restart does not repeat prior sends',len(submitted())==2)
+        check('reply to an unnamed group searches its full private remark',
+              send('group reply',room=group_id)['status']=='sent' and submitted()[-1]=={'searchName':'ai.claws','text':'group reply'})
+        presentation_fixture.snapshot(root, {group_room:'ai.改名'})
+        wait(lambda:fixture.room_of(port,group_room)['displayName']=='ai.改名','group remark rename without new messages')
+        check('a remark-only change updates the same Room and the send target',
+              fixture.room_of(port,group_room)['id']==group_id and send('renamed group',room=group_id)['status']=='sent'
+              and submitted()[-1]['searchName']=='ai.改名')
+        snapshot=root/'conv_snapshot'
+        snapshot.write_bytes(snapshot.read_bytes()[:4]+b'0'*32+snapshot.read_bytes()[36:])
+        check('corrupt snapshot cannot reuse an old group target and does not block private replies',
+              blocked(group_id,'LOCAL_SEND_TARGET_UNKNOWN') and send('private during snapshot error')['status']=='sent')
+        snapshot.unlink()
+        check('missing snapshot cannot authorize a group',blocked(group_id,'LOCAL_SEND_TARGET_UNKNOWN'))
+        presentation_fixture.snapshot(root, {})
+        check('removal immediately blocks sends from a previously admitted room',blocked(group_id,'LOCAL_SEND_TARGET_UNKNOWN'))
+        insert('removed group message',room=group_room,sender_id=peer)
+        wait(lambda:cursor()==next_id-1,'removed group skipped')
+        check('revocation retains only the previous group history',
+              [m['msgid'] for m in contexts() if m['roomid']==group_room]==[allowed])
+        write_contacts('ai.临时可接入',group_name='ai.唯一测试会话',work_emails={peer:[email]})
+        presentation_fixture.snapshot(root, {group_room:'ai.唯一测试会话'})
+        check('a private reply uses the full employee mailbox despite a matching group name, without making the group target safe',
+              send('private')['status']=='sent' and submitted()[-1]=={'searchName':email,'text':'private'}
+              and blocked(group_id,'LOCAL_SEND_TARGET_AMBIGUOUS'))
+        write_contacts('ai.临时可接入',work_emails={peer:[email]},remark='同事改名')
+        wait(lambda:fixture.room_of(port,test_room)['displayName']=='同事改名','employee rename')
+        check('a contact rename updates the Room title and retains the mailbox search',
+              send('renamed')['status']=='sent' and submitted()[-1]['searchName']==email)
+        write_contacts('ai.临时可接入',work_emails={peer:[email],coworker:[email.upper()]})
+        check('the peer mailbox is used directly even if another employee record repeats it',
+              send('direct lookup')['status']=='sent' and submitted()[-1]=={'searchName':email,'text':'direct lookup'})
+        updated_email='updated@example.test'
+        write_contacts('ai.临时可接入',work_emails={peer:[updated_email]})
+        check('the next reply uses the current peer mailbox without a stale cached address',
+              send('updated')['status']=='sent' and submitted()[-1]=={'searchName':updated_email,'text':'updated'})
+        write_contacts('ai.临时可接入',work_emails={peer:[email,'different@example.test']})
+        check('the first populated enterprise email field is used as supplied',
+              send('first address')['status']=='sent' and submitted()[-1]['searchName']==email)
+        write_contacts('ai.临时可接入',work_emails={peer:['employee@intranet']})
+        check('the client field passes through without a mailbox format rule',
+              send('local domain')['status']=='sent' and submitted()[-1]['searchName']=='employee@intranet')
+        write_contacts('ai.临时可接入',work_emails={peer:['']},remark='同事有备注')
+        check('an empty field after an earlier successful send logs the missing mailbox and never opens the client',
+              blocked(room_id,'LOCAL_SEND_EMAIL_MISSING'))
+        write_contacts('ai.临时可接入',work_emails={peer:[email]})
         mode.write_text('fail');count=len(submitted());failure=send('script failure')
         check('script failure is reported as unknown without leaking text or target',failure['status']=='unknown' and 'script failure' not in failure.get('error','') and '唯一测试会话' not in failure.get('error',''))
+        check('the mailbox stays out of receipts, logs and Room data',email not in str(failure)
+              and email not in (home/'logs/aicat.log').read_text()
+              and all(email not in p.read_text() for p in (home/'rooms').rglob('*') if p.is_file()))
+        write_contacts('ai.临时可接入')
         time.sleep(.5)
         check('unknown send is never retried automatically',len(submitted())==count+1)
         mode.write_text('hold');timeout_receipt=send('timed out')
@@ -152,9 +243,15 @@ def main():
         check('timed-out send is not resubmitted after restart',len(submitted())==count+2)
         insert('admitted while the remark exists',room=unnamed_room)
         wait(lambda:fixture.room_of(port,unnamed_room),'new Room before remark removal')
+        write_contacts('ai.唯一测试会话')
+        external_id=fixture.room_of(port,unnamed_room)['id']
+        check('matching contact remarks do not change the internal employee mailbox',
+              send('internal')['status']=='sent' and submitted()[-1]['searchName']==email)
+        check('an external reply reads the current remark using the unchanged original room ID',
+              send('external',room=external_id)['status']=='sent' and submitted()[-1]['searchName']=='ai.唯一测试会话')
         write_contacts()
-        before=len(submitted());unknown=send('to unnamed',room=fixture.room_of(port,unnamed_room)['id'])
-        check('a Room whose conversation name cannot be resolved is not sent and the script is not executed',unknown.get('status')!='sent' and len(submitted())==before and submitted()[-1]['searchName']=='ai.唯一测试会话')
+        check('removed external remark is logged and never falls back to a name',
+              blocked(external_id,'LOCAL_SEND_REMARK_MISSING'))
         insert('',room='MAIL',typ=10,raw=b'\x0a\x17noreply@example.invalid\x1a\x0c\xe8\xb4\xa6\xe6\x88\xb7\xe9\xaa\x8c\xe8\xaf\x81')
         insert('',room='Y:10115',typ=539,raw=b'\x18\x64\x72\x16\xe6\x94\xb6\xe6\xac\xbe\xe9\x80\x9a\xe7\x9f\xa5\xef\xbc\x9a1.00\xe5\x85\x83')
         insert('',room='Y:10291',typ=539,raw=b'\x72\x07Receipt')
@@ -195,7 +292,7 @@ def main():
             result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':name}})
             check('file MCP forwards the original path without format or size restrictions: '+name+' '+json.dumps(result,ensure_ascii=False),
                   result.get('status')=='sent' and result['result']['confirmation']=='client_script'
-                  and len(submitted())==before+1 and submitted()[-1]=={'searchName':'ai.唯一测试会话','filePath':str(file)}
+                  and len(submitted())==before+1 and submitted()[-1]=={'searchName':email,'filePath':str(file)}
                   and file.read_bytes()==content)
         outside=root/'outside.bin';outside.write_bytes(b'outside')
         (workspace/'outside-link').symlink_to(outside)

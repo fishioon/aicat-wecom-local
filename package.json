@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.11",
+  "version": "0.1.13",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -70,6 +70,7 @@
     ],
     "statusMessages": {
       "zh-Hans": {
+        "LOCAL_GROUP_REMARKS_UNAVAILABLE": "企微群备注快照暂时无法读取，稍后自动重试。",
         "LOCAL_SELF_PROFILE_UNAVAILABLE": "当前登录账号的资料尚未同步，稍后自动重试。",
         "LOCAL_SELF_PROFILE_FORMAT_UNSUPPORTED": "当前登录账号的个人资料格式暂不支持，已保留上次成功配置。",
         "LOCAL_SELF_PROFILE_AMBIGUOUS": "当前账号的个人简介资料不一致，已保留上次成功配置，稍后自动重试。",
@@ -104,6 +105,7 @@
         "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。"
       },
       "en": {
+        "LOCAL_GROUP_REMARKS_UNAVAILABLE": "Cannot read WeCom group remarks. Retrying shortly.",
         "LOCAL_SELF_PROFILE_UNAVAILABLE": "The signed-in account profile is not available yet. Retrying shortly.",
         "LOCAL_SELF_PROFILE_FORMAT_UNSUPPORTED": "The signed-in account profile format is unsupported. The last successful configuration is retained.",
         "LOCAL_SELF_PROFILE_AMBIGUOUS": "The account biographies are inconsistent. The last successful configuration is retained. Retrying shortly.",

@@ -218,11 +218,11 @@ async function main() {
     assert.equal(receipt.status, "sent");
     assert(scriptCalls() > 1);
     assert.equal(fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").map(line => JSON.parse(line).text).join(""), outbound);
-    assert(fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").every(line => JSON.parse(line).searchName === room.presentation.name && room.presentation.name));
+    assert(fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").every(line => JSON.parse(line).searchName === (room.presentation.name === "ai.项目协作" ? "project@example.test" : "peer@example.test")));
     assert.equal(fs.readFileSync(path.join(home, "rooms", room.id, "context/messages.log"), "utf8"), logBefore);
     await wait(() => fs.readFileSync(path.join(home, "logs/aicat.log"), "utf8").split("\n").some(line => line.includes('msg="room message sent"') && line.includes("room=" + room.id)));
     await page.screenshot({ path: path.join(root, "mcp-room-status.png"), fullPage: true });
-    report.checks.push("real authenticated MCP messages_send returns one receipt while the package splits long Unicode text into UTF-8-safe script calls, addressed by the conversation name the package resolved from the client database; the send is recorded in the runtime log and not in the Room message log");
+    report.checks.push("real authenticated MCP messages_send returns one receipt while the package splits long Unicode text into UTF-8-safe script calls, addressed by the employee mailbox resolved from the client database; the send is recorded in the runtime log and not in the Room message log");
     await page.locator("#nav-extensions").click();
     await page.locator("#extension-wecom-local").click();
     const databaseFile = path.join(fixture, "database/message.db");

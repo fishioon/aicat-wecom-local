@@ -17,13 +17,14 @@ def main():
  external_peer='9007199254740999';external_chat='S:'+account+'_'+external_peer
  foreign_peer='9007199254741000';foreign_chat='S:'+account+'_'+foreign_peer
  group_chat='R:100';unremarked_peer='9007199254741001';external_remark='ai.externalmember'
+ peer_email='privatereply@example.test'
  own_name='自己';own_avatar='https://avatars.fixture.test/self.png'
  own_description='我是虾虾，私云科技的 AI 助理。';own_description_field=53;conflicting_description=None
  def write_contacts(remark, excluded_remark='AI.非匹配'):
-  presentation_fixture.write(root,target,{chat:'私聊',excluded_chat:'ai.会话标题',external_chat:'外部会话',group_chat:'企微群'},
+  presentation_fixture.write(root,target,{chat:'私聊',excluded_chat:'ai.会话标题',external_chat:'外部会话',group_chat:'企微群'},group_remarks={group_chat:'ai.企微群'},
    colleague_remarks={int(peer):remark,int(foreign_peer):'ai.外企备注'},
    external_remarks={int(external_peer):('外部旧备注',external_remark), int(excluded_peer):(excluded_remark,'')},
-   employees=(int(peer),int(excluded_peer)), foreign_employees=(int(foreign_peer),),
+   employees=(int(peer),int(excluded_peer),int(external_peer)), work_emails={int(peer):[peer_email],int(external_peer):['external@example.test']}, foreign_employees=(int(foreign_peer),),
    extra_names={int(excluded_peer):'ai.普通昵称',int(external_peer):'外部联系人',int(foreign_peer):'外企人员',int(unremarked_peer):'ai.仅昵称'}, self_name=own_name, self_avatar=own_avatar, self_description=own_description, self_description_field=own_description_field, conflicting_description=conflicting_description)
  with socket.socket() as listener:listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
  fake=root/'codex-local-agent.cjs';fake.write_bytes(Path(__file__).with_name('fixtures').joinpath('codex-local-agent.cjs').read_bytes())
@@ -82,8 +83,8 @@ def main():
    try:
     rows=submissions()
     for row in rows[handled:]:
-     assert row['searchName'] in ('小虾新备注','ai.externalmember','企微群')
-     reply_room={'ai.externalmember':external_chat,'企微群':group_chat}.get(row['searchName'],chat)
+     assert row['searchName'] in (peer_email,'ai.externalmember','ai.企微群')
+     reply_room={'ai.externalmember':external_chat,'ai.企微群':group_chat}.get(row['searchName'],chat)
      if 'filePath' in row:
       if not (root/'skip-image-echo').exists():
        image_md5=hashlib.md5(Path(row['filePath']).read_bytes()).hexdigest()
@@ -294,7 +295,9 @@ def main():
   check('employee identity reaches model input unchanged', agent_message(first)['sender_identity']=={'authority':str(presentation_fixture.CORP),'subject':'employee-'+peer})
   wait(lambda:len(echoed('自动回复 auto-one'))==1,'own reply read');settled()
   call=next(x for x in trace() if x.get('kind')=='mcp_result' and x['name']=='messages_send')
-  check('whole chain: plugin message reaches Room, chat trigger starts Agent, Agent calls aicat MCP messages_send and the plugin script sends to the contact name it resolved from the client database',submissions()==[{'searchName':'小虾新备注','text':'自动回复 auto-one'}] and call['ok'] and call['result']['status']=='sent' and call['result']['result']['confirmation']=='client_script')
+  check('whole chain: plugin message reaches Room, chat trigger starts Agent, Agent calls aicat MCP messages_send and the script receives the employee mailbox',submissions()==[{'searchName':peer_email,'text':'自动回复 auto-one'}] and call['ok'] and call['result']['status']=='sent' and call['result']['result']['confirmation']=='client_script')
+  check('the mailbox is private to the search script, while Room and Agent use the remark and native identity',
+        peer_email not in json.dumps([fixture.room_of(port,chat),trace(),contexts()]) and peer_email not in (home/'logs/aicat.log').read_text())
   sent=fixture.runtime_events(home/'logs/aicat.log','room message sent')
   check('Agent send is recorded in the runtime log with the Room',any(e['room']==room_id and e['status']=='sent' for e in sent))
   check('the Agent reply returns to the Room only as a self DB echo and does not trigger again',len(tasks())==1 and len(submissions())==1 and all(m.get('local_id') for m in contexts()))
@@ -345,7 +348,7 @@ def main():
   peer_cmd=insert('#ai from peer is only chat');wait(lambda:completed(peer_cmd),'peer chat');settled()
   check('a matching direct message from the peer receives a single reply',len(submissions())==sent_before+1 and submissions()[-1]['text']=='自动回复 #ai from peer is only chat')
   id,before,sent_before=own_trigger('#ai own command')
-  check('own message matching the self pattern triggers Agent',submissions()[-1]=={'searchName':'小虾新备注','text':'自动回复 #ai own command'})
+  check('own message matching the self pattern triggers Agent',submissions()[-1]=={'searchName':peer_email,'text':'自动回复 #ai own command'})
   check('the echoed Agent reply does not match the self pattern and does not retrigger',len(tasks())==before+1 and len(submissions())==sent_before+1)
   fixture.configure_room(port,chat,trigger=fixture.trigger(chat=True))
   before=len(tasks());off=insert('#ai own command after disabling',own=True);wait(lambda:int(cursor()['position'])==sequence,'self off');time.sleep(.6)
@@ -410,7 +413,7 @@ def main():
   submission=submissions()[-1]
   expected=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=')
   check('Agent sends one Room image with the correct bytes and returns the script execution result',
-        len(submissions())==before+1 and submission['searchName']=='小虾新备注' and submission['sha256']==hashlib.sha256(expected).hexdigest()
+        len(submissions())==before+1 and submission['searchName']==peer_email and submission['sha256']==hashlib.sha256(expected).hexdigest()
         and receipt['result']['confirmation']=='client_script' and 'messageId' not in receipt['result']
         and Path(submission['filePath']).resolve()==(home/'rooms'/room_id/'回复.png').resolve()
         and Path(submission['filePath']).read_bytes()==expected)

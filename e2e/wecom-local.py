@@ -127,7 +127,7 @@ def publish(db, target):
 def fixture_env(root, target, account='9007199254740995'):
     script = root / 'profile-fixture.ts'
     script.write_text('const profile='+json.dumps({'accountId':account,'dataDir':str(target),'key':BASE64_KEY,
-                                                   'imageCacheDirectory':str(root/'image-cache')})+'; console.log(JSON.stringify(profile));')
+                                                   'conversationSnapshot':str(root/'conv_snapshot'),'imageCacheDirectory':str(root/'image-cache')})+'; console.log(JSON.stringify(profile));')
     return {'AICAT_E2E_WECOM_INITIALIZER':str(script),'AICAT_E2E_BACKGROUND':'1'}
 
 
@@ -321,7 +321,8 @@ def main():
     def write_contacts(sender_remark):
         presentation_fixture.write(root, target, {other_room:'项目协作', direct_room:'小虾'},
             colleague_remarks={9007199254740997:sender_remark,9007199254740998:'ai.项目协作'},
-            extra_names={9007199254740998:'项目协作'}, employees=(9007199254740997,9007199254740998))
+            extra_names={9007199254740998:'项目协作'}, employees=(9007199254740997,9007199254740998),
+            work_emails={9007199254740997:['peer@example.test'],9007199254740998:['project@example.test']})
 
     try:
         db_path = root / 'plain-fixture.db'
@@ -434,7 +435,7 @@ def main():
         check('a different Room cannot request this media ID',
               mcp_call(home, port, 'messages_get_media', {**image_args, 'room_id': room_dir(direct_room).name}).get('isError')
               and not open_requests.exists())
-        open_request = {'searchName': 'ai.项目协作'}
+        open_request = {'searchName': 'project@example.test'}
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=2) as pool:
             missing = pool.submit(mcp_call, home, port, 'messages_get_media', image_args)

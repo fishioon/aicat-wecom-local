@@ -44,8 +44,11 @@ def main():
    seq+=1;id=str(seq)
    db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(seq,seq,seq,int(sender or (account if own else peer)),room,typ,int(time.time())-age,83886080,raw if raw is not None else content(text,mentions)))
    db.commit();base.fixture.publish(plain,target);return id
+ employee_emails={direct:'peer@example.test',other_direct:'second@example.test'}
+ group_remarks={room:'ai.'+name for room,name in routes.items() if room.startswith('R:')}
  for room in routes:insert('initial history',room=room)
  presentation_fixture.write(root,target,{room:('Direct session' if room==direct else name) for room,name in routes.items()},
+  group_remarks=group_remarks, work_emails={int(peer):[employee_emails[direct]],int(other_peer):[employee_emails[other_direct]]},
   colleague_remarks={int(peer):routes[direct],int(other_peer):routes[other_direct]},extra_names={int(other_peer):"Second employee"},employees=(int(peer),int(other_peer)))
  initial=seq;identity=hashlib.sha256((account+'\0'+str(target)).encode()).hexdigest();state=home/'state/wecom-local';state.mkdir(parents=True)
  base.fixture.seed_cursor(home,target,account,position='0',baseline=initial)
@@ -67,7 +70,7 @@ def main():
    time.sleep(.05)
   raise AssertionError('timeout: '+label)
  def writer():
-  done=0;reverse={name:room for room,name in routes.items()}
+  done=0;reverse={name:room for room,name in {**group_remarks,**employee_emails}.items()}
   while not stop_writer.wait(.05):
    try:
     for row in submissions()[done:]:insert(row['text'],room=reverse[row['searchName']],own=True);done+=1
@@ -94,8 +97,8 @@ def main():
   return next(m for m in contexts() if m.get('local_id')==id)
  try:
   start();check('v2 baseline imports initial history with full room metadata and starts no tasks',not tasks() and all(m.get('historical') for m in contexts()))
-  check('groups with ordinary names enter as Rooms, and unrecognized conversation IDs do not enter',
-   base.fixture.room_of(port,'R:100')['presentation']['name']=='Group' and not base.fixture.room_of(port,'unknown-room'))
+  check('groups with ai. remarks enter as Rooms under their remarks, and unrecognized conversation IDs do not enter',
+   base.fixture.room_of(port,'R:100')['presentation']['name']=='ai.Group' and not base.fixture.room_of(port,'unknown-room'))
   for room,rule in rules.items():
    base.fixture.configure_room(port,room,automatic=True,trigger=rule)
   ignored('ordinary group text');ignored('@AI CAD literal text');ignored('mention another account',mentions=[(peer,'AI CAD')]);ignored('wechat mention another account',typ=2,raw=wechat_content('other peer',[(peer,'AI CAD')]))
@@ -163,7 +166,14 @@ def main():
         and all('link' not in r for r in (ordinary,broken))
         and unrelated['link']['link_url']=='https://example.org/article')
   check('each task sends once through MCP and self echoes never trigger Agent',len(tasks())==len(submissions()) and not errors)
-  before=len(contexts());calls=len(submissions());stop();start()
+  before=len(contexts());calls=len(submissions())
+  presentation_fixture.snapshot(root, {})
+  revoked=insert('wake after removal',mentions=[(account,'AI CAD')])
+  wait(lambda:cursor()>=int(revoked),'revoked group with matching mention')
+  check('a revoked group cannot trigger via mention or regex even if the Room is automatic',
+        len(contexts())==before and len(tasks())==calls and len(submissions())==calls)
+  presentation_fixture.snapshot(root,group_remarks)
+  stop();start()
   check('normal restart resumes the saved cursor without repeating tasks or sends',len(contexts())==before and not tasks() and len(submissions())==calls)
   check('no duplicate message journal, durable tasks or outbound ledgers are created',not list(home.glob('rooms/*/messages.jsonl')) and not list(home.glob('rooms/*/tasks/*.json')) and not list(home.glob('rooms/*/outbound')))
   for log in root.glob('serve-*.log'):assert base.fixture.BASE64_KEY not in log.read_text()

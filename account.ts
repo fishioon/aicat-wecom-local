@@ -7,6 +7,7 @@ import type { LocalConfig } from "./source";
 type Profile = {
   accountId: string;
   dataDir: string;
+  conversationSnapshot?: string;
   imageCacheDirectory?: string;
   fileCacheDirectory?: string;
   videoCacheDirectory?: string;

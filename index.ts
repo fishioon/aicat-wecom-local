@@ -4,8 +4,8 @@ import { Source, digest, type LocalConfig, type Position } from "./source";
 import { Sender } from "./sender";
 import { openAccount } from "./account";
 import type { Presentation } from "./presentation";
-import { readRoomRemarks } from "./room-remarks";
-import { isSystemRoom } from "./content";
+import { GroupRemarksReader, readRoomRemarks } from "./room-remarks";
+import { isGroupRoom, isSystemRoom } from "./content";
 import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
 import { SelfProfileReader, profileDefaults } from "./self-profile";
 
@@ -38,6 +38,7 @@ export function createChannel(api: API) {
   let voiceCacheDirectory: string | undefined;
   let emotionCacheDirectory: string | undefined;
   let selfProfile: SelfProfileReader;
+  let groupRemarks: GroupRemarksReader;
   let profileVersion = "";
   const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
   const presentations=new Map<string,string>();
@@ -79,8 +80,10 @@ export function createChannel(api: API) {
       } catch (error) {
         profileIssue = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "LOCAL_SELF_PROFILE_UNAVAILABLE";
       }
-      const rows=source.updates(cursor);
-      const current = source.presentations();
+      const groups = groupRemarks.read();
+      if (groupRemarks.unavailable) profileIssue ||= "LOCAL_GROUP_REMARKS_UNAVAILABLE";
+      const rows=source.updates(cursor, groups);
+      const current = source.presentations(groups);
       const changed = current && current !== presented ? current
         .filter(presentation => !publishedRooms.has(presentation))
         .map(presentation => ({ presentation, signature: JSON.stringify(presentation) }))
@@ -88,7 +91,7 @@ export function createChannel(api: API) {
       const { admitted, senderRemarks, identities } = readRoomRemarks(local, [
         ...rows.flatMap(({ message }) => message ? [message.roomid] : []),
         ...changed.map(({ presentation }) => presentation.roomid),
-      ], rows.flatMap(({ message }) => message?.from && !message.self && message.sender_kind !== "room" ? [message.from] : []));
+      ], rows.flatMap(({ message }) => message?.from && !message.self && message.sender_kind !== "room" ? [message.from] : []), groups);
       for(const { presentation, signature } of changed) {
         if(!admitted.has(presentation.roomid)) continue;
         await api.updateRoom(presentation);
@@ -131,6 +134,7 @@ export function createChannel(api: API) {
       identity = digest(local.accountId + "\0" + local.dataDir);
       const sourceIdentity = "aicat-channel://wecom-local/" + identity;
       selfProfile = new SelfProfileReader(local);
+      groupRemarks = new GroupRemarksReader(profile.conversationSnapshot);
       if (typeof profile.imageCacheDirectory === "string" && path.isAbsolute(profile.imageCacheDirectory)) {
         imageCacheDirectory = profile.imageCacheDirectory;
         const caches = path.dirname(profile.imageCacheDirectory);
@@ -146,7 +150,7 @@ export function createChannel(api: API) {
       if (typeof profile.emotionCacheDirectory === "string" && path.isAbsolute(profile.emotionCacheDirectory))
         emotionCacheDirectory = profile.emotionCacheDirectory;
       fs.mkdirSync(root,{recursive:true,mode:0o700});
-      source=new Source(local);source.refresh();sender=new Sender((roomid)=>source?.conversationName(roomid) ?? "",api.native.sendScript);
+      source=new Source(local);source.refresh();sender=new Sender((roomid)=>source?.conversationName(roomid, groupRemarks.read()) ?? "",api.native.sendScript);
       const latest=source.latestCursor();
       cursorFile=path.join(root,"cursor-"+identity+".json");
       const baselineFile=path.join(root,"automation-"+digest(sourceIdentity)+".json");
@@ -186,7 +190,8 @@ export function createChannel(api: API) {
           : isEmotion
             ? emotionCacheDirectory
             : imageCacheDirectory;
-      if (closed || !cache) return null;
+      const allowed = () => !roomid || !isGroupRoom(roomid) || groupRemarks.read().has(roomid);
+      if (closed || !cache || !allowed()) return null;
       const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
       const waitFor = isFile ? waitForFile : isEmotion ? waitForEmotion : waitForImage;
       const cached = await stage(cache, media_id, directory);
@@ -203,7 +208,7 @@ export function createChannel(api: API) {
       }
       lookup.callers++;
       try {
-        if (!(await lookup.ready) || closed) return null;
+        if (!(await lookup.ready) || closed || !allowed()) return null;
         return await stage(cache, media_id, directory);
       } finally {
         lookup.callers--;

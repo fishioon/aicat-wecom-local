@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import sqlite3
 from pathlib import Path
@@ -11,18 +12,34 @@ ACCOUNT = 9007199254740995
 CORP = 9007199254740999
 
 
-def write(directory, target, room_names, peer_name='小虾', *, colleague_remarks=None, external_remarks=None, extra_names=None, employees=(), foreign_employees=(), self_name='自己', self_avatar='https://avatars.fixture.test/self.png', self_description=None, self_description_field=53, conflicting_description=None):
-    def varint(value):
-        out = bytearray()
-        while value >= 128:
-            out.append((value & 127) | 128)
-            value >>= 7
-        return bytes(out + bytes([value]))
-    def field(number, value):
-        return varint(number * 8 + 2) + varint(len(value)) + value
+def varint(value):
+    out = bytearray()
+    while value >= 128:
+        out.append((value & 127) | 128)
+        value >>= 7
+    return bytes(out + bytes([value]))
+
+def field(number, value):
+    return varint(number * 8 + 2) + varint(len(value)) + value
+
+
+def snapshot(directory, group_remarks):
+    payload = b''
+    for room, remark in group_remarks.items():
+        info = field(104, remark.encode())
+        conversation = b'\x10' + varint(int(room[2:])) + b'\x60\x01' + field(15, info)
+        payload += field(1, conversation)
+    data = (32).to_bytes(4, 'little') + hashlib.md5(payload).hexdigest().encode() + len(payload).to_bytes(4, 'little') + payload
+    temp = directory / 'conv_snapshot.next'
+    temp.write_bytes(data)
+    temp.replace(directory / 'conv_snapshot')
+
+
+def write(directory, target, room_names, peer_name='小虾', *, group_remarks=None, colleague_remarks=None, external_remarks=None, extra_names=None, employees=(), foreign_employees=(), work_emails=None, self_name='自己', self_avatar='https://avatars.fixture.test/self.png', self_description=None, self_description_field=53, conflicting_description=None):
     def biography(number, value):
         attribute = field(1, '个人简介'.encode()) + field(2, value.encode()) + field(3, b'fixture-personal-biography') + b'\x20\x00'
         return field(number, field(1, attribute))
+    snapshot(directory, group_remarks or {})
     schemas = {
         'user.db': '''CREATE TABLE user_table(id INTEGER PRIMARY KEY,name TEXT,english_name TEXT,avator_url TEXT,corp_id INTEGER,pb_content BLOB);
 CREATE TABLE external_user_relation_v3(user_id INTEGER,remarks TEXT,real_remarks TEXT);
@@ -44,6 +61,8 @@ CREATE TABLE conversation_member_nickname_table(room_id TEXT,userid INTEGER,nick
                 for user_id in ids:
                     native = f"employee-{user_id}".encode()
                     profile = b"\x82\x02" + bytes([len(native)]) + native
+                    for email in (work_emails or {}).get(user_id, ()):
+                        profile += field(84, email.encode())
                     if user_id == ACCOUNT and self_description is not None:
                         profile += biography(self_description_field, self_description)
                     if user_id == ACCOUNT and conflicting_description is not None:

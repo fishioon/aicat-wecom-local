@@ -55,10 +55,12 @@ export class Sender {
     } else {
       throw Error("INVALID_SEND_REQUEST");
     }
-    const target = this.resolve(data.roomid);
-    if (!target || /[\r\n\0]/.test(target)) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
     await this.opening?.done.catch(() => {});
-    for (const payload of payloads) await this.run(target, payload);
+    for (const payload of payloads) {
+      const target = this.resolve(data.roomid);
+      if (!target || /[\r\n\0]/.test(target)) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
+      await this.run(target, payload);
+    }
     if (this.closed) throw Error("LOCAL_SENDER_CLOSED");
     return {
       chatId: data.roomid,

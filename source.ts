@@ -5,7 +5,7 @@ import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
 const maxImage = 128 << 20;
 const mediaTypes = new Set(["image", "voice", "file", "video", "emotion"]);
-import { conversationType, messageBody, replyClientID } from "./content";
+import { conversationType, isGroupRoom, messageBody, replyClientID } from "./content";
 
 export type LocalConfig = {
   accountId: string;
@@ -119,7 +119,7 @@ export class Source {
       next?.close();
     }
   }
-  updates(cursor: Position) {
+  updates(cursor: Position, groups: ReadonlyMap<string, string>) {
     this.refresh();
     if (
       !/^(0|[1-9][0-9]*)$/.test(cursor.position) ||
@@ -138,7 +138,7 @@ export class Source {
       for (const row of rows) {
         if (row.message_id <= position) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
         const next = { position: String(row.message_id) };
-        if (!row.conversation_id) {
+        if (!row.conversation_id || (isGroupRoom(row.conversation_id) && !groups.has(row.conversation_id))) {
           result.push({ cursor: next });
           continue;
         }
@@ -210,17 +210,14 @@ export class Source {
     if (parents.length === 1) return `wecom-local:${parents[0].message_id}`;
   }
 
-  presentations() {
+  presentations(groups: ReadonlyMap<string, string>) {
     this.refresh();
-    return this.presentation.read(this.db!);
+    return this.presentation.read(this.db!, groups);
   }
 
-  conversationName(roomid: string) {
-    const rooms = this.presentations();
-    const name = rooms.find((item) => item.roomid === roomid)?.name.trim() ?? "";
-    if (name && rooms.some((item) => item.roomid !== roomid && item.name.trim() === name))
-      throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-    return name;
+  conversationName(roomid: string, groups: ReadonlyMap<string, string>) {
+    this.refresh();
+    return this.presentation.conversationName(this.db!, roomid, groups);
   }
 
   latestCursor(): Position {

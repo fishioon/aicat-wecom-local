@@ -45,11 +45,11 @@ function selectedProfile(profiles: string) {
 export function currentAccount(root: string) {
   const { container, profiles, data } = profilePaths(root);
   if (!statSync(container, { throwIfNoEntry: false })) return;
-  const { user, imageCacheDirectory } = selectedProfile(profiles);
+  const { selection, user, imageCacheDirectory } = selectedProfile(profiles);
   const id = integer(user, 1);
   if (id <= 0n) fail("VID_PROFILE_IDENTITY_MISMATCH");
   const accountId = String(id);
-  return { accountId, dataDir: join(data, accountId, "Data"), imageCacheDirectory };
+  return { accountId, dataDir: join(data, accountId, "Data"), imageCacheDirectory, conversationSnapshot: join(profiles, selection, "conv_snapshot") };
 }
 
 export function loadProfile(
