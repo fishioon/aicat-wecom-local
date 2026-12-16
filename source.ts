@@ -224,6 +224,18 @@ export class Source {
     return { position: this.latestPosition() };
   }
 
+  matchesLegacyCursor(position: string, anchor: unknown): boolean {
+    if (position === "0") return anchor === "";
+    if (typeof anchor !== "string" || !/^[0-9a-f]{64}$/.test(anchor)) return false;
+    const row = this.db!.query(
+      "SELECT message_id,server_id,conversation_id,sender_id,send_time,content_type,flag,content FROM message_table WHERE message_id=?",
+    ).get(BigInt(position)) as Row | null;
+    return !!row && anchor === digest(
+      [row.message_id, row.server_id, row.conversation_id, row.sender_id, row.send_time,
+        row.content_type, row.flag, digest(row.content)].map(String).join("\0"),
+    );
+  }
+
   latestPosition(): string {
     this.refresh();
     return String(

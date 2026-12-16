@@ -115,13 +115,20 @@ def main():
  report={'passed':False,'checks':[],'binarySHA256':hashlib.sha256(binary.read_bytes()).hexdigest(),'command':['python3',__file__,'--binary',str(binary),'--output',str(root)],'coverage':'Whole chain: plugin reads real encrypted DB/WAL and submits to aicat Room, Room triggers chat/self rules, Codex app-server protocol fixture calls authenticated aicat HTTP MCP messages_send, plugin send script boundary fixture, and outgoing DB echo returns to the Room. No native UI or real messages.'}
  def check(name,condition=True):assert condition,name;report['checks'].append(name);print('PASS',name,flush=True)
  try:
+  def room_db_rows():
+   import sqlite3
+   db=home/'rooms.db'
+   if not db.exists():return []
+   with sqlite3.connect(db) as conn:
+    conn.row_factory=sqlite3.Row
+    return [dict(r) for r in conn.execute('SELECT id,name,runtime_json FROM rooms')]
   start();time.sleep(.5)
-  metadata_files=list(home.glob('rooms/*/presentation.json'))
-  check('blank internal conversation rows are not exported or allowed to block presentation sync',len(metadata_files)==1)
-  check('real encrypted contacts/session metadata reaches isolated Room presentation without replaying messages', any(json.loads(p.read_text()).get('name')=='小虾' for p in metadata_files))
+  metadata_rows=room_db_rows()
+  check('blank internal conversation rows are not exported or allowed to block presentation sync',len(metadata_rows)==1)
+  check('real encrypted contacts/session metadata reaches isolated Room presentation without replaying messages', any(r['name']=='小虾' for r in metadata_rows))
   before_log={str(p):p.read_bytes() for p in home.glob('rooms/*/context/messages.log')}
   write_contacts('小虾新备注')
-  wait(lambda:any(json.loads(p.read_text()).get('name')=='小虾新备注' for p in home.glob('rooms/*/presentation.json')),'metadata-only contact rename')
+  wait(lambda:any(r['name']=='小虾新备注' for r in room_db_rows()),'metadata-only contact rename')
   check('metadata-only contact/group renames do not append messages or start Agent',before_log=={str(p):p.read_bytes() for p in home.glob('rooms/*/context/messages.log')} and not tasks() and not trace())
   check('first activation starts at the latest database row without importing history or starting Agent',not contexts() and not tasks() and not trace())
   if args.only_payments:
@@ -299,7 +306,7 @@ def main():
   check('the mailbox is private to the search script, while Room and Agent use the remark and native identity',
         peer_email not in json.dumps([fixture.room_of(port,chat),trace(),contexts()]) and peer_email not in (home/'logs/aicat.log').read_text())
   sent=fixture.runtime_events(home/'logs/aicat.log','room message sent')
-  check('Agent send is recorded in the runtime log with the Room',any(e['room']==room_id and e['status']=='sent' for e in sent))
+  check('Agent send is recorded in the runtime log with the Room',any(e['room_id']==room_id and e['status']=='sent' for e in sent))
   check('the Agent reply returns to the Room only as a self DB echo and does not trigger again',len(tasks())==1 and len(submissions())==1 and all(m.get('local_id') for m in contexts()))
   check('Agent receives the actual colleague remark and self echoes omit it',agent_message(first)['sender_remark']=='小虾新备注' and 'sender_remark' not in echoed('自动回复 auto-one')[0])
   first_thread=next(frame['params']['threadId'] for frame in trace() if frame.get('method')=='turn/start' and frame['params'].get('clientUserMessageId')=='wecom-local:'+first)
@@ -319,7 +326,7 @@ def main():
   fixture.configure_room(port,chat,prompt=account_defaults()['prompt'])
   own_description='';write_contacts('小虾新备注','ai.刚加入')
   wait(lambda:'新的渠道身份说明' not in fixture.room_of(port,chat)['settings']['prompt'],'biography clearing')
-  check('clearing a personal biography removes its prior prompt content without resetting the Room',json.loads((home/'rooms'/room_id/'room.json').read_text())['runtime']['threadId']==first_thread)
+  check('clearing a personal biography removes its prior prompt content without resetting the Room',json.loads(next(r['runtime_json'] for r in room_db_rows() if r['id']==room_id))['threadId']==first_thread)
   profile_errors=sum(event.get('level')=='ERROR' for event in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'message channel status'))
   conflicting_description='冲突的另一份个人简介';write_contacts('小虾新备注','ai.刚加入')
   wait(lambda:sum(event.get('level')=='ERROR' for event in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'message channel status'))>profile_errors,'conflicting biography error')
@@ -378,8 +385,13 @@ def main():
   insert('group ready',room=group_chat);wait(lambda:fixture.room_of(port,group_chat),'group Room created')
   fixture.configure_room(port,group_chat,automatic=True,trigger=fixture.trigger(regex='^group-remark'))
   group_external=insert('group-remark external',room=group_chat,sender=external_peer);wait(lambda:completed(group_external),'group external sender');settled()
+  group_employee=insert('group-remark employee',room=group_chat,sender=peer);wait(lambda:completed(group_employee),'group employee sender');settled()
   group_unremarked=insert('group-remark unremarked',room=group_chat,sender=unremarked_peer);wait(lambda:completed(group_unremarked),'group unremarked sender');settled()
   check('group Agent inputs use each actual sender and omit remarks for display names alone',agent_message(group_external)['sender_remark']==external_remark and agent_message(group_unremarked)['from']==unremarked_peer and 'sender_remark' not in agent_message(group_unremarked))
+  check('group messages carry verified sender_identity for company employees and ai.-remarked externals only',
+        agent_message(group_external)['sender_identity']=={'authority':str(presentation_fixture.CORP),'subject':'externalmember'}
+        and agent_message(group_employee)['sender_identity']=={'authority':str(presentation_fixture.CORP),'subject':'employee-'+peer}
+        and 'sender_identity' not in agent_message(group_unremarked))
   mark=len(trace())
   second_log=home/'rooms'/fixture.room_of(port,external_chat)['id']/'context/messages.log'
   kept=second_log.with_suffix('.kept')
@@ -395,7 +407,7 @@ def main():
    return [[m['msgid'].removeprefix('wecom-local:') for m in json.loads(e['params']['input'][0]['text'])['trigger_messages']]
            for e in trace()[mark:] if e.get('method') in ('turn/start','turn/steer')]
   check('one Room write failure is logged once while healthy Rooms retain context and dispatch in order',
-        [row['room'] for row in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'room message write failed')]==[external_chat] and
+        [row['conversation'] for row in fixture.runtime_events(root/('serve-'+str(run)+'.log'),'room message write failed')]==[external_chat] and
         batch_inputs()==[[first_part,last_part]] and
         all(any(m['local_id']==i for m in contexts()) for i in [context_only,ignored_batch]))
   next_other=insert('next Room request',room=external_chat)

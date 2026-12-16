@@ -18,7 +18,10 @@ def main():
     os.umask(0o077)
     home,root=Path(args.home).resolve(),Path(args.output).resolve()
     root.mkdir(parents=True,exist_ok=False)
-    identities=[json.loads(p.read_text()) for p in (home/'rooms').glob('*/room.json') if json.loads(p.read_text())['channel']=='wecom-local' and json.loads(p.read_text())['conversation']==args.room]
+    import sqlite3
+    with sqlite3.connect(home/'rooms.db') as _conn:
+        _conn.row_factory=sqlite3.Row
+        identities=[dict(r) for r in _conn.execute("SELECT id,channel,source,conversation FROM rooms WHERE registered=1 AND channel='wecom-local' AND conversation=?",(args.room,))]
     if args.room_key:identities=[r for r in identities if r['id']==args.room_key]
     assert len(identities)==1,'select exactly one bound Room with --room-key'
     room_id=identities[0]['id']

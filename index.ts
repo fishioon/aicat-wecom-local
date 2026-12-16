@@ -11,6 +11,10 @@ import { SelfProfileReader, profileDefaults } from "./self-profile";
 
 const stateVersion = 2;
 
+function validPosition(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
+
 export type API = {
   stateDirectory: string;
   configuration: Partial<LocalConfig>;
@@ -63,7 +67,10 @@ export function createChannel(api: API) {
       fs.closeSync(dir);
     }
   }
-  function read(file: string) {return JSON.parse(fs.readFileSync(file,"utf8"));}
+  function read(file: string, error: string) {
+    const data = fs.readFileSync(file, "utf8");
+    try {return JSON.parse(data);} catch {throw Error(error);}
+  }
   function save(next: Position) {store(cursorFile,{version:stateVersion,identity,position:next.position});}
   async function poll() {
     if(closed || !source) return;
@@ -106,10 +113,10 @@ export function createChannel(api: API) {
         if (!message || !admitted.has(message.roomid)) continue;
         const historical = BigInt(row.cursor.position) <= baseline || !message.from || message.sender_kind === "room";
         const remark = !message.self && message.sender_kind !== "room" ? senderRemarks.get(message.from) : undefined;
-        const identity = identities.get(message.roomid);
+        const identity = !historical && !message.self && message.sender_kind !== "room" ? identities.get(message.from) : undefined;
         messages.push({
           ...message,
-          ...(!historical && !message.self && identity && identity.peer === message.from && { sender_identity: { authority: identity.authority, subject: identity.subject } }),
+          ...(identity && { sender_identity: identity }),
           ...(historical ? { historical: true } : {}),
           ...(remark === undefined ? {} : { sender_remark: remark }),
         });
@@ -154,16 +161,27 @@ export function createChannel(api: API) {
       const latest=source.latestCursor();
       cursorFile=path.join(root,"cursor-"+identity+".json");
       const baselineFile=path.join(root,"automation-"+digest(sourceIdentity)+".json");
-      if(fs.existsSync(cursorFile)) {
-        const value=read(cursorFile);
-        if(value.version!==stateVersion || value.identity!==identity || typeof value.position!=="string" || !/^(0|[1-9][0-9]*)$/.test(value.position)) throw Error("INVALID_SAVED_CURSOR");
-        cursor={position:value.position};
+      const saved = fs.existsSync(cursorFile) ? read(cursorFile, "INVALID_SAVED_CURSOR") : undefined;
+      const legacy = saved?.version === 1;
+      if (saved !== undefined && (saved?.identity !== identity || !validPosition(saved.position) ||
+          (!legacy && saved.version !== stateVersion)))
+        throw Error("INVALID_SAVED_CURSOR");
+      const automation = fs.existsSync(baselineFile) ? read(baselineFile, "INVALID_AUTOMATION_BASELINE") : undefined;
+      if (automation !== undefined && (!validPosition(automation?.position) ||
+          (automation.version !== stateVersion && !(legacy && automation.version === undefined))))
+        throw Error("INVALID_AUTOMATION_BASELINE");
+      cursor = saved ? {position: saved.position} : latest;
+      if (legacy && !source.matchesLegacyCursor(saved.position, saved.anchor)) {
+        if (!api.userInitiated || saved.position === "0" || typeof saved.anchor !== "string" ||
+            !/^[0-9a-f]{64}$/.test(saved.anchor)) throw Error("INVALID_SAVED_CURSOR");
+        const backup = cursorFile + ".v1";
+        if (!fs.existsSync(backup)) store(backup, {cursor: saved, automation});
+        cursor = latest;
       }
-      else {cursor=latest;save(cursor);}
-      if(!fs.existsSync(baselineFile)) store(baselineFile,{version:stateVersion,position:latest.position});
-      const saved=read(baselineFile);
-      if(saved.version!==stateVersion || typeof saved.position!=="string" || !/^\d+$/.test(saved.position)) throw Error("INVALID_AUTOMATION_BASELINE");
-      baseline=BigInt(saved.position);
+      const start = legacy || !automation ? latest.position : automation.position;
+      if (legacy || !automation) store(baselineFile, {version: stateVersion, position: start});
+      if (legacy || !saved) save(cursor);
+      baseline = BigInt(start);
       timer=setTimeout(()=>{polling=poll();},0);
       return {values: local};
     },

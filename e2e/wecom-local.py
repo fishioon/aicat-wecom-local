@@ -188,7 +188,7 @@ def runtime_events(log, message):
 def runtime_tasks(log):
     result={}
     for fields in runtime_events(log,'message task '):
-        result[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'msgid':fields['message'],'local_id':fields['localID'],'roomid':fields['room']}}
+        result[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'msgid':fields['message'],'local_id':fields['localID'],'roomid':fields['conversation']}}
     return list(result.values())
 
 
@@ -362,9 +362,21 @@ def main():
         start()
         time.sleep(2)
         check('restart resumes cursor without replaying messages', cursor().get('position') == '5' and messages(other_room) == before_replay)
+        stop()
+        progress = next((home / 'state/wecom-local').glob('*/cursor-*.json'))
+        automation = next(progress.parent.glob('automation-*.json'))
+        previous = {**cursor(), 'version': 1, 'anchor': '0' * 64}
+        progress.write_text(json.dumps(previous))
+        automation.write_text(json.dumps({'position': '4'}))
         insert(6, direct_room, '轮换密钥后继续读取')
         publish(db_path, target)
+        start()
+        wait(lambda: 'INVALID_SAVED_CURSOR' in (home / 'logs/aicat.log').read_text(), 'reject mismatched v1 anchor')
         stop()
+        check('invalid v1 anchor preserves progress and Room history', cursor() == previous and json.loads(automation.read_text()) == {'position': '4'} and len(messages(direct_room)) == 1)
+        row = db.execute('SELECT message_id, server_id, conversation_id, sender_id, send_time, content_type, flag, content FROM message_table WHERE message_id=5').fetchone()
+        fingerprint = '\0'.join([*map(str, row[:-1]), hashlib.sha256(row[-1]).hexdigest()])
+        progress.write_text(json.dumps({**previous, 'anchor': hashlib.sha256(fingerprint.encode()).hexdigest()}))
         save_keys(base64.b64encode(bytes.fromhex('ff' * 16)).decode())
         start()
         time.sleep(2)
@@ -374,6 +386,8 @@ def main():
         start()
         wait(lambda: cursor().get('position') == '6', 'key recovery')
         check('restoring supplied key resumes without dropping messages', len(messages(direct_room)) == 2)
+        check('v1 migration resumes after the verified row and excludes the backlog from automation',
+              cursor()['version'] == 2 and messages(other_room) == before_replay and json.loads(automation.read_text()) == {'version': 2, 'position': '6'})
         insert(7, direct_room, 'WAL 校验恢复')
         publish(db_path, target)
         wal_file = target / 'message.db-wal'

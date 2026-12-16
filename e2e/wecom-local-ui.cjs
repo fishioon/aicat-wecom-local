@@ -106,6 +106,11 @@ async function main() {
     const page = await browser.newPage({
       viewport: { width: 1180, height: 900 },
     });
+    await page.addInitScript(() => Object.defineProperty(navigator,"platform",{value:"MacIntel"}));
+    let enableRequests = 0;
+    page.on("request", request => {
+      if (request.url() === preview + "/rpc" && request.method() === "POST" && request.postDataJSON()?.method === "Desktop.SetExtensionEnabled") enableRequests++;
+    });
     page.on("pageerror", (e) => errors.push(e.message));
     await rpc("SetPreferences", [{ language: "zh-Hans", theme: "light" }]);
     await page.route("https://avatars.fixture.test/**", route => route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")}));
@@ -138,7 +143,19 @@ async function main() {
         assert.match(await failure.innerText(), /文件访问权限/);
         assert.equal(await detail.locator("#wecom-local-status").count(), 0);
         await wait(() => fs.readFileSync(path.join(home,"logs/aicat.log"),"utf8").includes("code=LOCAL_PROFILE_EPERM"));
+        await detail.locator("#open-files-and-folders").waitFor();
+        assert.equal(await page.locator("#notice.bad:visible").count(),0);
         await page.screenshot({path:path.join(root,"enable-error.png")});
+        const attempts = enableRequests;
+        await detail.locator("#open-files-and-folders").click();
+        await wait(() => JSON.parse(fs.readFileSync(osState)).filesAndFoldersOpened);
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await wait(() => enableRequests === attempts + 1);
+        await failure.waitFor();
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await pause(300);
+        assert.equal(enableRequests, attempts + 1);
+        report.checks.push("macOS Files & Folders action retries once on return and stops if still denied");
         report.checks.push("A failed enable displays one translated permission error and logs its public error code");
       } else {
         await assert.rejects(rpc("SetExtensionEnabled",["wecom-local",true]));
@@ -159,9 +176,33 @@ async function main() {
     assert(!fs.existsSync(path.join(home, "credentials/wecom-local.json")));
     assert.equal((await rpc("ListRooms")).length, 0);
     report.checks.push("a failure opening the saved cursor leaves the switch off and publishes no Rooms or credentials");
-    fs.writeFileSync(cursorFile, JSON.stringify({version:2,identity,position:"0"}));
-    const before=calls();await page.locator("#feature-wecom-local").click();
+    const stale = {version:1, identity, position:"1", anchor:"0".repeat(64)};
+    const baselineFile = path.join(slot, "automation-" + createHash("sha256").update("aicat-channel://wecom-local/" + identity).digest("hex") + ".json");
+    fs.writeFileSync(cursorFile, JSON.stringify({...stale, identity:"wrong"}));
+    await assert.rejects(rpc("SetExtensionEnabled", ["wecom-local",true]));
+    assert(!fs.existsSync(baselineFile));
+    fs.writeFileSync(cursorFile, JSON.stringify(stale));
+    fs.writeFileSync(baselineFile, JSON.stringify({position:"0"}));
+    await rpc("SetExtensionEnabled", ["wecom-local",true]);
     await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");
+    await rpc("SetExtensionEnabled", ["wecom-local",false]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cursorFile+".v1")), {cursor:stale,automation:{position:"0"}});
+    const migrated = JSON.parse(fs.readFileSync(cursorFile));
+    assert.equal(migrated.version,2);
+    assert(BigInt(migrated.position)>1n);
+    assert.deepEqual(JSON.parse(fs.readFileSync(baselineFile)), {version:2,position:migrated.position});
+    assert.equal((await rpc("ListRooms")).length,0);
+    report.checks.push("user enable archives unmatched v1 progress for the same account, starts at the latest ID and never replays history");
+    fs.unlinkSync(path.join(home,"credentials/wecom-local.json"));
+    fs.writeFileSync(cursorFile, JSON.stringify({version:2,identity,position:"0"}));
+    fs.writeFileSync(modeFile,"permission-denied");
+    const before=calls();await page.locator("#feature-wecom-local").click();
+    await detail.locator("#open-files-and-folders").click();
+    fs.writeFileSync(modeFile,"compressed");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");
+    await detail.locator("#extension-enable-error").waitFor({state:"detached"});
+    report.checks.push("granting permission and returning to the extension completes activation");
     assert.equal(calls(),before+1);
     const credentialFile=path.join(home,"credentials/wecom-local.json"),saved=JSON.parse(fs.readFileSync(credentialFile)),key=saved.values.key;
     assert.equal(Buffer.from(key,"base64").length,16);
@@ -220,7 +261,7 @@ async function main() {
     assert.equal(fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").map(line => JSON.parse(line).text).join(""), outbound);
     assert(fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").every(line => JSON.parse(line).searchName === (room.presentation.name === "ai.项目协作" ? "project@example.test" : "peer@example.test")));
     assert.equal(fs.readFileSync(path.join(home, "rooms", room.id, "context/messages.log"), "utf8"), logBefore);
-    await wait(() => fs.readFileSync(path.join(home, "logs/aicat.log"), "utf8").split("\n").some(line => line.includes('msg="room message sent"') && line.includes("room=" + room.id)));
+    await wait(() => fs.readFileSync(path.join(home, "logs/aicat.log"), "utf8").split("\n").some(line => line.includes('msg="room message sent"') && line.includes("room_id=" + room.id)));
     await page.screenshot({ path: path.join(root, "mcp-room-status.png"), fullPage: true });
     report.checks.push("real authenticated MCP messages_send returns one receipt while the package splits long Unicode text into UTF-8-safe script calls, addressed by the employee mailbox resolved from the client database; the send is recorded in the runtime log and not in the Room message log");
     await page.locator("#nav-extensions").click();

@@ -106,7 +106,7 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
   const peers = new Map<string, string>();
   const senders = new Set(senderIDs);
   const senderRemarks = new Map<string, string>();
-  const identities = new Map<string, { peer: string; authority: string; subject: string }>();
+  const identities = new Map<string, { authority: string; subject: string }>();
   const result = { admitted, senderRemarks, identities };
   for (const roomID of roomIDs) {
     if (groups.has(roomID) || isSystemRoom(roomID)) {
@@ -119,35 +119,37 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
   if (!peers.size && !senders.size) return result;
 
   const contacts = new Map<string, string | null>();
+  const userIDs = new Set([...peers.values(), ...senders]);
   let users: Database | undefined;
   try {
     users = openDatabase(path.join(config.dataDir, "user.db"), config.key);
     const external = users.query<ExternalContact, [string]>(externalRemarkSQL);
-    for (const id of new Set([...peers.values(), ...senders])) {
+    for (const id of userIDs) {
       const contact = external.get(id);
       if (contact) contacts.set(id, contact.real_remarks || contact.remarks);
     }
-    if (peers.size) {
-      const ownCorp = accountCorp(users, config.accountId);
+    const ownCorp = accountCorp(users, config.accountId);
+    if (ownCorp) {
       const employee = users.query<EmployeeProfile, [string]>(
         "SELECT CAST(corp_id AS TEXT) AS corp_id, pb_content FROM user_table WHERE id=?",
       );
-      for (const [roomID, peer] of peers) {
-        if (contacts.has(peer)) {
-          const remark = contacts.get(peer);
-          if (ownCorp && remark?.startsWith("ai.")) {
-            identities.set(roomID, { peer, authority: ownCorp, subject: remark.slice(3) });
-            admitted.add(roomID);
+      for (const id of userIDs) {
+        if (contacts.has(id)) {
+          const remark = contacts.get(id);
+          if (remark?.startsWith("ai.")) {
+            identities.set(id, { authority: ownCorp, subject: remark.slice(3) });
           }
           continue;
         }
-        const profile = employee.get(peer);
-        if (!ownCorp || profile?.corp_id !== ownCorp) continue;
+        const profile = employee.get(id);
+        if (profile?.corp_id !== ownCorp) continue;
         const subject = nativeUserID(profile.pb_content);
         if (!subject) continue;
-        identities.set(roomID, { peer, authority: ownCorp, subject });
-        admitted.add(roomID);
+        identities.set(id, { authority: ownCorp, subject });
       }
+    }
+    for (const [roomID, peer] of peers) {
+      if (identities.has(peer)) admitted.add(roomID);
     }
   } catch (error) {
     if (peers.size) throw error;

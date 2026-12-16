@@ -141,11 +141,11 @@ def main():
               blocked(room_id,'LOCAL_SEND_EMAIL_MISSING') and not submitted())
         check('unknown target Room and empty text are rejected before scripts',send('x',room='0'*64).get('isError') and send('  ').get('isError') and not submitted())
         write_contacts('ai.临时可接入')
-        wait(lambda:any(json.loads(p.read_text()).get('name')=='ai.唯一测试会话' for p in home.glob('rooms/*/presentation.json')),'conversation name')
+        wait(lambda:(fixture.room_of(port,test_room) or {}).get('displayName')=='ai.唯一测试会话','conversation name')
         log_before=[m['msgid'] for m in contexts()]
         result=send('MCP reply 中文\n第二行')
         check('authenticated messages_send runs the script once with the mailbox resolved by the plugin and returns client_script confirmation',result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result'] and submitted()==[{'searchName':email,'text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
-        check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room']==room_id and e['status']=='sent' for e in sent_log()))
+        check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room_id']==room_id and e['status']=='sent' for e in sent_log()))
         skipped = insert('old group message',room=group_room,sender_id=peer)
         wait(lambda:cursor()==next_id-1,'ignored unnamed group')
         check('unmarked groups advance the cursor without creating a Room or importing history',

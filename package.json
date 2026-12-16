@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -81,6 +81,7 @@
         "SOURCE_CHANGED_DURING_SNAPSHOT": "数据库正在变化，稍后自动重试。",
         "INVALID_CURSOR": "读取进度不可用，已暂停读取。",
         "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。",
+        "INVALID_AUTOMATION_BASELINE": "自动处理的起始位置不可用，已暂停读取。",
         "INVALID_MESSAGE_OR_OVERSIZED_CONTENT": "消息格式不受支持或内容过大，已暂停读取。",
         "INVALID_MESSAGE_TIMESTAMP": "消息格式不受支持或内容过大，已暂停读取。",
         "_KEY": "已保存的账号凭据无效。请确认企业微信的登录账号。",
@@ -116,6 +117,7 @@
         "SOURCE_CHANGED_DURING_SNAPSHOT": "The database is changing. Retrying shortly.",
         "INVALID_CURSOR": "Saved progress is unavailable. Reading is paused.",
         "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused.",
+        "INVALID_AUTOMATION_BASELINE": "The automation start position is invalid. Reading is paused.",
         "INVALID_MESSAGE_OR_OVERSIZED_CONTENT": "Message format is unsupported or content is too large. Reading is paused.",
         "INVALID_MESSAGE_TIMESTAMP": "Message format is unsupported or content is too large. Reading is paused.",
         "_KEY": "The saved credentials are invalid. Check the account signed in to WeCom.",

@@ -11,7 +11,10 @@ args=parser.parse_args()
 root=Path(args.output).resolve();root.mkdir(parents=True,exist_ok=False)
 home=Path(args.home).resolve();room_id=args.room
 c=json.loads((home/'credentials/wecom-local.json').read_text())
-c=next(json.loads(p.read_text()) for p in (home/'rooms').glob('*/room.json') if json.loads(p.read_text())['channel']=='wecom-local' and json.loads(p.read_text())['conversation']==args.room)
+import sqlite3
+with sqlite3.connect(home/'rooms.db') as _conn:
+ _conn.row_factory=sqlite3.Row
+ c=dict(_conn.execute("SELECT id,channel,source,conversation FROM rooms WHERE registered=1 AND channel='wecom-local' AND conversation=?",(args.room,)).fetchone())
 source=c['source']
 
 room=home/'rooms'/hashlib.sha256(('wecom-local\0'+source+'\0'+room_id).encode()).hexdigest()
