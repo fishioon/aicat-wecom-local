@@ -103,7 +103,9 @@
         "SERVER_REJECTED": "企业微信拒绝了初始化请求，请确认登录状态。",
         "TRANSPORT_FAILED_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
         "TRANSPORT_TIMEOUT_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
-        "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。"
+        "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。",
+        "SETUP": "先在本机登录企业微信，再启用插件。若系统询问，请允许访问企业微信的本地文件。",
+        "CONNECTED": "群聊需设置以 ai. 开头的群备注，例如 ai.项目组。发送私聊时，内部联系人使用企业邮箱，外部联系人使用 ai. 备注。"
       },
       "en": {
         "LOCAL_GROUP_REMARKS_UNAVAILABLE": "Cannot read WeCom group remarks. Retrying shortly.",
@@ -139,7 +141,9 @@
         "SERVER_REJECTED": "WeCom rejected initial setup. Check that you are signed in.",
         "TRANSPORT_FAILED_NO_RETRY": "Setup could not finish. Check your network and try again.",
         "TRANSPORT_TIMEOUT_NO_RETRY": "Setup timed out. Check your network and try again.",
-        "INVALID_BASE64_KEY": "The saved credentials are invalid. Check the account signed in to WeCom."
+        "INVALID_BASE64_KEY": "The saved credentials are invalid. Check the account signed in to WeCom.",
+        "SETUP": "Sign in to WeCom on this computer, then enable the plugin. Allow access to WeCom files if prompted.",
+        "CONNECTED": "Set a group remark starting with ai. to include a group, for example ai.team. Direct replies use work email for colleagues and ai. remarks for external contacts."
       }
     }
   },

@@ -123,12 +123,18 @@ async function main() {
     await wait(async()=> (await rpc("State")).extensions.find(x=>x.id==="wecom-local").installed);
     const detail = page.locator('.extension-detail[data-extension="wecom-local"]');
     const openMessages = detail.getByRole("button", { name: "打开消息", exact: true });
-    async function checkSimplePage() {
+    async function checkSimplePage(connected = false) {
       await detail.locator("#feature-wecom-local").waitFor();
-      await openMessages.waitFor();
+      if (connected) {
+        await openMessages.waitFor();
+        await detail.getByText(accountId, { exact: false }).first().waitFor();
+      } else {
+        assert.equal(await openMessages.count(), 0);
+        assert.match(await detail.innerText(), /登录企业微信/);
+      }
       assert.equal(await detail.locator("#native-channel-settings, form, [id^=channel-]").count(), 0);
       assert.doesNotMatch(await detail.innerText(), /请配置并验证账号|请重新验证账号|高级设置|保存渠道配置|数据库密钥|本地账号 ID|数据库目录/);
-      assert.equal(await detail.locator(".xd-module-tag").count(), 1);
+      assert.equal(await detail.locator(".xd-module-tag").count(), connected ? 1 : 0);
     }
     await checkSimplePage();
     assert.equal(await page.locator('[id*="agent-enabled"],[id*="agent-binary"]').count(),0);
@@ -220,7 +226,7 @@ async function main() {
     report.checks.push("reopening the saved account reuses its verified configuration");
     const rooms=await rpc("ListRooms");assert(rooms.every(x=>x.settings.automatic&&x.settings.trigger.chat.enabled&&!x.settings.trigger.regex.enabled&&!x.settings.trigger.self.enabled));
     report.checks.push("new Rooms inherit automatic processing and the chat trigger from the host");
-    await checkSimplePage();
+    await checkSimplePage(true);
     await page.screenshot({path:path.join(root,"connected.png"),fullPage:true});
     await openMessages.click();
     await page.locator('[data-room-id="'+rooms[0].id+'"]').click();await page.locator("#room-drawer-toggle[aria-expanded=false]").click();
@@ -248,9 +254,16 @@ async function main() {
     const scriptCalls = () => fs.existsSync(path.join(root, "script-calls")) ? fs.readFileSync(path.join(root, "script-calls"), "utf8").trim().split("\n").length : 0;
     const logBefore = fs.readFileSync(path.join(home, "rooms", room.id, "context/messages.log"), "utf8");
     const outbound = "MCP-ui-status-" + "消息\n".repeat(2200);
-    const response = await fetch("http://127.0.0.1:" + port + "/mcp", {
+    const endpoint = "http://127.0.0.1:" + port + "/mcp";
+    const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + fs.readFileSync(path.join(home, "mcp-token"), "utf8").trim() };
+    const init = await fetch(endpoint, {
+      method: "POST", headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: "init", method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "wecom-local-e2e", version: "1" } } }),
+    });
+    await init.text();
+    const response = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + fs.readFileSync(path.join(home, "mcp-token"), "utf8").trim() },
+      headers: { ...headers, "Mcp-Session-Id": init.headers.get("mcp-session-id") },
       body: JSON.stringify({ jsonrpc: "2.0", id: "ui-status", method: "tools/call", params: { name: "messages_send", arguments: { target_room_id: room.id, text: outbound } } }),
     });
     assert.equal(response.status, 200);
