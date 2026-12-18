@@ -40,7 +40,7 @@ Agent 通过 aicat HTTP MCP 的 `messages_send({target_room_id, text})` 发送�
 - 群聊搜索词与其他会话重名时记录 `LOCAL_SEND_TARGET_AMBIGUOUS`。缺少搜索词时记录 `LOCAL_SEND_TARGET_UNKNOWN`。两种情况均不执行脚本。
 - 邮箱仅在本地打开会话时读取，不加入 Room 资料、消息记录、Agent 输入或发送回执。发送时使用系统剪贴板。
 
-正文由本包按 4000 字节在字符边界拆分，逐段执行发送脚本，任一段失败即停止并让整次回执不为 sent。包内 `send.applescript` 先按 `⌘⇧W`，企微仍在后台时再按一次。随后按 `⌘F` 搜索该会话，回车打开企微选中的结果。未传正文或正文为空且无图片时只打开会话。有正文或图片时，脚本粘贴内容并回车发送。脚本需要真实客户端登录、可用桌面与辅助功能权限，会使用窗口和剪贴板。
+正文由本包按 4000 字节在字符边界拆分，逐段执行发送脚本，任一段失败即停止并让整次回执不为 sent。包内 `send.applescript` 按 bundle id `com.tencent.WeWorkMac` 激活企业微信（不使用 `⌘⇧W` 等全局快捷键，它可能被其他 App 占用），最多等待 3 秒确认企微成为最前面的 App；企微未运行记录 `LOCAL_SEND_WECOM_NOT_RUNNING`。此后每一组按键前都重新确认企微仍在最前面，否则立即以 `LOCAL_SEND_WECOM_NOT_FRONTMOST` 中止，不向其他 App 发送任何按键。随后按 `⌘F` 搜索该会话，回车打开企微选中的结果。未传正文或正文为空且无图片时只打开会话。有正文或图片时，脚本粘贴内容并回车发送。脚本需要真实客户端登录、可用桌面与辅助功能权限，会使用窗口和剪贴板。
 
 发送脚本串行，12秒超时。正常结束返回 sent / confirmation=client_script，没有数据库消息ID，不表示平台送达或已读。错误/超时/中断（含会话名称解析失败）为 unknown，不自动重发；具体错误码记录在宿主运行日志中，不作为渠道读取状态。发送本身只记录在运行日志 `home/logs/aicat.log`，不写入 Room 的 `context/messages.log`。
 
