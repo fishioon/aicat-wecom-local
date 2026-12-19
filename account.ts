@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { initialize, loadContext } from "./initialize";
-import { currentAccount } from "./client-profile";
+import { currentAccount, requireActiveIdentity, type ActiveIdentity } from "./client-profile";
+import { windowsAccount } from "./windows-client";
 import type { LocalConfig } from "./source";
 
 type Profile = {
+  identity?: ActiveIdentity;
   accountId: string;
   dataDir: string;
   conversationSnapshot?: string;
@@ -31,15 +33,6 @@ function publicError(error: unknown, stage: string): Error {
   return Error(/^[A-Z][A-Z0-9_]{0,99}$/.test(code) ? code : "LOCAL_DATABASE_OPEN_FAILED");
 }
 
-function configuredAccount(previous: Partial<LocalConfig>): Profile {
-  const { accountId, dataDir } = previous;
-  if (!accountId || !dataDir || !/^[1-9]\d*$/.test(accountId))
-    throw Error("LOCAL_DATABASE_CONFIGURATION_REQUIRED");
-  if (!path.isAbsolute(dataDir) || path.basename(path.dirname(dataDir)) !== accountId || path.basename(dataDir) !== "Data")
-    throw Error("LOCAL_DATABASE_DIRECTORY_MISMATCH");
-  return { accountId, dataDir };
-}
-
 export async function openAccount(
   previous: Partial<LocalConfig>, userHome: string, initializer: string | undefined, userInitiated: boolean,
 ): Promise<{ profile: Profile; configuration: LocalConfig }> {
@@ -47,22 +40,33 @@ export async function openAccount(
   const onStage = (value: string) => { stage = value; };
   try {
     if (process.getuid?.() === 0) throw Error("RUN_AS_NORMAL_USER_WITHOUT_SUDO");
-    const current = initializer ? fixtureResult(initializer, userHome, ["--account"]) : currentAccount(userHome);
-    const profile: Profile = current ?? configuredAccount(previous);
+    const profile: Profile = initializer ? fixtureResult(initializer, userHome, ["--account"]) : currentAccount(userHome);
     if (typeof profile.accountId !== "string" || !profile.accountId ||
         typeof profile.dataDir !== "string" || !path.isAbsolute(profile.dataDir)) throw Error("INVALID_LOCAL_PROFILE");
     const dataDir = path.normalize(profile.dataDir);
     const bound = previous.accountId === profile.accountId && !!previous.dataDir && path.relative(dataDir, previous.dataDir) === "";
-    const firstBinding = userInitiated && !previous.accountId && !previous.dataDir;
+    const identity = profile.identity;
     let key = previous.key;
-    if (!key || !(bound || firstBinding)) {
-      if (!current) throw Error("LOCAL_DATABASE_KEY_REQUIRED");
+    if (!key || !bound) {
       if (!userInitiated) throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
-      const result = initializer ? fixtureResult(initializer, userHome, []) : await initialize(loadContext(userHome, onStage), undefined, onStage);
+      let result;
+      if (initializer) {
+        result = fixtureResult(initializer, userHome, []);
+      } else {
+        const context = loadContext(userHome, onStage);
+        if (!identity || String(context.vid) !== identity.vid || String(context.gid) !== identity.gid ||
+            String(context.corpid) !== identity.corpid) throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
+        requireActiveIdentity(identity);
+        result = await initialize(context, undefined, onStage);
+      }
       if (result.accountId !== profile.accountId || path.normalize(result.dataDir || "") !== dataDir)
         throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
       key = result.key;
+    } else if (!initializer && identity && process.platform === "win32") {
+      onStage("ACCOUNT_CONFIG");
+      windowsAccount(path.dirname(dataDir), identity.gid, identity.corpid);
     }
+    if (identity) requireActiveIdentity(identity);
     if (typeof key !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(key)) throw Error("INVALID_BASE64_KEY");
     return { profile, configuration: { accountId: profile.accountId, dataDir, key } };
   } catch (error) {

@@ -24,10 +24,10 @@ function base64(value: unknown): Buffer {
 function profilePaths(root: string) {
   if (process.platform === "win32") {
     const data = join(root, "Documents/WXWork");
-    return { container: data, profiles: join(data, "Profiles"), data };
+    return { profiles: join(data, "Profiles"), data };
   }
   const container = join(root, "Library/Containers/com.tencent.WeWorkMac/Data");
-  return { container, profiles: join(container, "Documents/Profiles"), data: join(container, "Library/Application Support/WXWork/Data") };
+  return { profiles: join(container, "Documents/Profiles"), data: join(container, "Library/Application Support/WXWork/Data") };
 }
 
 function selectedProfile(profiles: string) {
@@ -38,18 +38,36 @@ function selectedProfile(profiles: string) {
   const user = parse(base64(document.user_info));
   if (json(stable(join(profiles, "setting.json"))).CurrentProfile !== selection)
     fail("PROFILE_CHANGED_NO_RETRY");
-  const imageCacheDirectory = process.platform === "win32" ? undefined : join(profiles, selection, "Caches", "Images");
-  return { selection, document, user, imageCacheDirectory };
+
+  const vid = integer(user, 1), gid = integer(user, 24), corpid = integer(user, 13);
+  if (vid <= 0n || gid <= 0n || corpid <= 0n || vid === gid)
+    fail("VID_PROFILE_IDENTITY_MISMATCH");
+  return { selection, document, vid, gid, corpid };
+}
+
+export function activeIdentity(profiles: string) {
+  const { selection, vid, gid, corpid } = selectedProfile(profiles);
+  return { profiles, selection, vid: String(vid), gid: String(gid), corpid: String(corpid) };
+}
+
+export type ActiveIdentity = ReturnType<typeof activeIdentity>;
+
+export function requireActiveIdentity(expected: ActiveIdentity) {
+  const current = activeIdentity(expected.profiles);
+  if (current.selection !== expected.selection || current.vid !== expected.vid ||
+      current.gid !== expected.gid || current.corpid !== expected.corpid)
+    fail("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
 }
 
 export function currentAccount(root: string) {
-  const { container, profiles, data } = profilePaths(root);
-  if (!statSync(container, { throwIfNoEntry: false })) return;
-  const { selection, user, imageCacheDirectory } = selectedProfile(profiles);
-  const id = integer(user, 1);
-  if (id <= 0n) fail("VID_PROFILE_IDENTITY_MISMATCH");
-  const accountId = String(id);
-  return { accountId, dataDir: join(data, accountId, "Data"), imageCacheDirectory, conversationSnapshot: join(profiles, selection, "conv_snapshot") };
+  const { profiles, data } = profilePaths(root);
+  const identity = activeIdentity(profiles);
+  const directory = join(profiles, identity.selection);
+  return {
+    identity, accountId: identity.vid, dataDir: join(data, identity.vid, "Data"),
+    imageCacheDirectory: process.platform === "win32" ? undefined : join(directory, "Caches", "Images"),
+    conversationSnapshot: join(directory, "conv_snapshot"),
+  };
 }
 
 export function loadProfile(
@@ -58,19 +76,9 @@ export function loadProfile(
 ) {
   onStage("LOCAL_PROFILE");
   const { profiles, data } = profilePaths(root);
-  const { selection, document, user, imageCacheDirectory } = selectedProfile(profiles);
+  const { selection, document, vid, gid, corpid } = selectedProfile(profiles);
   const login = parse(base64(document.login_keys));
-  const vid = integer(login, 1),
-    gid = integer(user, 24),
-    corpid = integer(user, 13);
-  if (
-    vid !== integer(user, 1) ||
-    vid <= 0n ||
-    gid <= 0n ||
-    corpid <= 0n ||
-    vid === gid
-  )
-    fail("VID_PROFILE_IDENTITY_MISMATCH");
+  if (integer(login, 1) !== vid) fail("VID_PROFILE_IDENTITY_MISMATCH");
   const [device, sk2, hkey, ticket] = [6, 12, 14, 16].map((n) =>
     bytes(login, n),
   );
@@ -92,6 +100,6 @@ export function loadProfile(
     data,
     profiles,
     selection,
-    imageCacheDirectory,
+    imageCacheDirectory: process.platform === "win32" ? undefined : join(profiles, selection, "Caches", "Images"),
   };
 }

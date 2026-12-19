@@ -3,6 +3,7 @@ import path from "node:path";
 import { Source, digest, type LocalConfig, type Position } from "./source";
 import { Sender } from "./sender";
 import { openAccount } from "./account";
+import { requireActiveIdentity, type ActiveIdentity } from "./client-profile";
 import type { Presentation } from "./presentation";
 import { GroupRemarksReader, readRoomRemarks } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
@@ -30,6 +31,8 @@ export type API = {
 export function createChannel(api: API) {
   const root = api.stateDirectory;
   let local: LocalConfig;
+  let active: ActiveIdentity | undefined;
+  let paused = false;
   let identity: string;
   let source: Source|undefined, sender: Sender|undefined;
   let cursor: Position={position:"0"}, baseline=0n;
@@ -49,6 +52,27 @@ export function createChannel(api: API) {
   let presented: Presentation[] | undefined;
   const publishedRooms = new WeakSet<Presentation>();
   let lastStatus: { phase: "connected" | "error"; error: string } | undefined;
+  const accountChanged = "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED";
+  function pauseAccount(): never {
+    if (!paused) {
+      paused = true;
+      clearTimeout(timer);
+      sender?.close();
+      source?.close();
+      reportStatus("error", accountChanged);
+    }
+    throw Error(accountChanged);
+  }
+  function verifyAccount() {
+    if (paused) throw Error(accountChanged);
+    if (closed) throw Error("LOCAL_SENDER_CLOSED");
+    if (!active) return;
+    try {
+      requireActiveIdentity(active);
+    } catch {
+      pauseAccount();
+    }
+  }
   function reportStatus(phase: "connected" | "error", error: string) {
     if (closed || (lastStatus?.phase === phase && lastStatus.error === error)) return;
     api.status(phase, error);
@@ -73,9 +97,10 @@ export function createChannel(api: API) {
   }
   function save(next: Position) {store(cursorFile,{version:stateVersion,identity,position:next.position});}
   async function poll() {
-    if(closed || !source) return;
+    if(closed || paused || !source) return;
     let delay=1000;
     try {
+      verifyAccount();
       let profileIssue = "";
       try {
         const defaults = profileDefaults(selfProfile.read());
@@ -87,6 +112,7 @@ export function createChannel(api: API) {
       } catch (error) {
         profileIssue = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "LOCAL_SELF_PROFILE_UNAVAILABLE";
       }
+      if (paused || closed) return;
       const groups = groupRemarks.read();
       if (groupRemarks.unavailable) profileIssue ||= "LOCAL_GROUP_REMARKS_UNAVAILABLE";
       const rows=source.updates(cursor, groups);
@@ -101,6 +127,7 @@ export function createChannel(api: API) {
       ], rows.flatMap(({ message }) => message?.from && !message.self && message.sender_kind !== "room" ? [message.from] : []), groups);
       for(const { presentation, signature } of changed) {
         if(!admitted.has(presentation.roomid)) continue;
+        verifyAccount();
         await api.updateRoom(presentation);
         presentations.set(presentation.roomid,signature);
         publishedRooms.add(presentation);
@@ -121,22 +148,25 @@ export function createChannel(api: API) {
           ...(remark === undefined ? {} : { sender_remark: remark }),
         });
       }
-      if (messages.length) await api.publish(messages);
       if (rows.length) {
+        verifyAccount();
+        if (messages.length) await api.publish(messages);
         const next = rows[rows.length - 1].cursor;
         save(next);
         cursor = next;
         delay = 10;
       }
-      reportStatus("connected", profileIssue);
+      if (!paused) reportStatus("connected", profileIssue);
     } catch(error) {
+      if (paused) return;
       reportStatus("error", error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "LOCAL_DATABASE_READ_FAILED");
     }
-    if(!closed) timer=setTimeout(()=>{polling=poll();},delay);
+    if(!closed && !paused) timer=setTimeout(()=>{polling=poll();},delay);
   }
   return {
     async open() {
       const { profile, configuration } = await openAccount(api.configuration, api.native.userHome, api.native.initializer, api.userInitiated);
+      active = profile.identity;
       local = configuration;
       identity = digest(local.accountId + "\0" + local.dataDir);
       const sourceIdentity = "aicat-channel://wecom-local/" + identity;
@@ -157,7 +187,13 @@ export function createChannel(api: API) {
       if (typeof profile.emotionCacheDirectory === "string" && path.isAbsolute(profile.emotionCacheDirectory))
         emotionCacheDirectory = profile.emotionCacheDirectory;
       fs.mkdirSync(root,{recursive:true,mode:0o700});
-      source=new Source(local);source.refresh();sender=new Sender((roomid)=>source?.conversationName(roomid, groupRemarks.read()) ?? "",api.native.sendScript);
+      source=new Source(local);
+      source.refresh();
+      sender = new Sender(
+        (roomid) => source?.conversationName(roomid, groupRemarks.read()) ?? "",
+        api.native.sendScript, verifyAccount, pauseAccount,
+        active && { profiles: active.profiles, selection: active.selection },
+      );
       const latest=source.latestCursor();
       cursorFile=path.join(root,"cursor-"+identity+".json");
       const baselineFile=path.join(root,"automation-"+digest(sourceIdentity)+".json");
@@ -178,6 +214,7 @@ export function createChannel(api: API) {
         if (!fs.existsSync(backup)) store(backup, {cursor: saved, automation});
         cursor = latest;
       }
+      verifyAccount();
       const start = legacy || !automation ? latest.position : automation.position;
       if (legacy || !automation) store(baselineFile, {version: stateVersion, position: start});
       if (legacy || !saved) save(cursor);
@@ -187,6 +224,7 @@ export function createChannel(api: API) {
     },
     async send(event: unknown) {
       if(closed || sending || !sender || !source) throw Error("LOCAL_SEND_NOT_READY");
+      verifyAccount();
       sending=true;
       try {
         const data = (event as { data?: { roomid?: string } } | null)?.data;
@@ -197,7 +235,8 @@ export function createChannel(api: API) {
       } finally {sending=false;}
     },
     async getMedia({ roomid, msgtype, media_id, directory }: { roomid?: string; msgtype?: string; media_id: string; directory: string }) {
-      if (closed) return null;
+      if (closed || paused) return null;
+      verifyAccount();
       if (!["image", "voice", "file", "video", "emotion"].includes(msgtype ?? "")) return null;
       const isFile = msgtype === "file" || msgtype === "video" || msgtype === "voice";
       const isEmotion = msgtype === "emotion";
@@ -213,12 +252,14 @@ export function createChannel(api: API) {
       const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
       const waitFor = isFile ? waitForFile : isEmotion ? waitForEmotion : waitForImage;
       const cached = await stage(cache, media_id, directory);
-      if (cached || closed || !roomid) return cached;
+      verifyAccount();
+      if (cached || !roomid) return cached;
       const key = (msgtype || "image") + "\0" + roomid + "\0" + media_id;
       let lookup = mediaLookups.get(key);
       if (!lookup) {
         const ready = (async () => {
           if (!sending) await sender?.openConversation(roomid)?.catch(() => {});
+          if (closed || paused) return false;
           return waitFor(cache, media_id, api.signal);
         })();
         lookup = { ready, callers: 0 };
@@ -226,8 +267,11 @@ export function createChannel(api: API) {
       }
       lookup.callers++;
       try {
-        if (!(await lookup.ready) || closed || !allowed()) return null;
-        return await stage(cache, media_id, directory);
+        if (!(await lookup.ready) || closed || paused || !allowed()) return null;
+        verifyAccount();
+        const result = await stage(cache, media_id, directory);
+        verifyAccount();
+        return result;
       } finally {
         lookup.callers--;
         if (lookup.callers === 0) mediaLookups.delete(key);

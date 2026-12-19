@@ -2,6 +2,8 @@ import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
+import { activeIdentity } from "../client-profile";
+import { windowsAccount } from "../windows-client";
 import {
   initialize,
   loadProfile,
@@ -74,9 +76,24 @@ export async function run(fixture: string, root: string) {
         );
       }
       const profile = loadProfile(profileRoot);
+      const alternate = "b".repeat(32);
+      mkdirSync(join(profiles, alternate), { recursive: true, mode: 0o700 });
+      writeFileSync(join(profiles, alternate, "io_data.json"), JSON.stringify({
+        user_info: encode([[1, 0, context.vid + 2n], [13, 0, context.corpid + 2n], [24, 0, context.gid]]).toString("base64"),
+      }));
+      const data = join(root, "Documents/WXWork");
+      const vid = String(profile.vid);
+      mkdirSync(join(data, vid), { recursive: true });
+      const config = {
+        LoginCompanyId: mode === "missing-company" ? undefined : String(mode === "wrong-company" ? profile.corpid + 1n : profile.corpid),
+        LoginUserGlobalId: mode === "wrong-gid" ? String(profile.gid + 1n) : mode === "empty-gid" ? "" : undefined,
+      };
+      writeFileSync(join(data, vid, "Config.cfg"), JSON.stringify({config}));
+      windowsAccount(join(data, vid), String(profile.gid), String(profile.corpid));
       process.stdout.write(
         JSON.stringify({
           accountId: String(profile.vid),
+          identity: activeIdentity(profiles),
           dataDir: join(fixture, "database"),
         }) + "\n",
       );

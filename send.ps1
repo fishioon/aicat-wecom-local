@@ -13,7 +13,16 @@ public static class WeComWindow {
 }
 '@
 
+function Confirm-Profile {
+  try {
+    $settings = [IO.Path]::Combine($request.profile.profiles, 'setting.json')
+    $selection = ([IO.File]::ReadAllText($settings) | ConvertFrom-Json).CurrentProfile
+    if (!$selection -or $selection -cne $request.profile.selection) { throw 'changed' }
+  } catch { throw 'LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED' }
+}
+
 function Keys([string]$keys, [int]$delay = 120) {
+  Confirm-Profile
   if ([WeComWindow]::GetForegroundWindow() -ne $window) { throw 'LOCAL_SEND_FOCUS_LOST' }
   [System.Windows.Forms.SendKeys]::SendWait($keys)
   Start-Sleep -Milliseconds $delay
@@ -28,6 +37,7 @@ function Paste([string]$value) {
 try {
   $request = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8).ReadToEnd() | ConvertFrom-Json
   if (!$request.searchName -or $request.searchName -match '[\r\n\x00]') { throw 'INVALID_SEND_REQUEST' }
+  Confirm-Profile
   $window = [WeComWindow]::FindWindow('WeWorkWindow', [NullString]::Value)
   [uint32]$owner = 0
   [void][WeComWindow]::GetWindowThreadProcessId($window, [ref]$owner)
@@ -69,7 +79,7 @@ try {
   }
 } catch {
   $code = $_.Exception.Message
-  if ($code -cnotmatch '^(LOCAL_SEND_[A-Z_]+|INVALID_SEND_REQUEST)$') { $code = 'LOCAL_SEND_SCRIPT_FAILED' }
+  if ($code -cnotmatch '^(LOCAL_SEND_[A-Z_]+|LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED|INVALID_SEND_REQUEST)$') { $code = 'LOCAL_SEND_SCRIPT_FAILED' }
   [Console]::Error.WriteLine($code)
   exit 1
 } finally {

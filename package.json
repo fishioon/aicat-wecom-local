@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -94,7 +94,10 @@
         "PROFILE_CHANGED_NO_RETRY": "企业微信正在切换账号，请稍后重新启用。",
         "LOCAL_DATABASE_CONFIGURATION_REQUIRED": "未找到企业微信本地账号。请在本机登录企业微信后重新启用扩展。",
         "LOCAL_DATABASE_DIRECTORY_MISMATCH": "本地数据与已保存的账号不匹配。请确认企业微信的登录账号。",
-        "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "企业微信登录账号或目录已变化，请手动重新启用",
+        "VID_NOT_CURRENT_OWN_ACCOUNT": "企业微信用户与当前登录账号不一致，请确认账号后重新启用。",
+        "LOCAL_COMPANY_ID_MISSING": "企业微信缺少企业信息，请确认已进入目标企业后重新启用。",
+        "LOCAL_COMPANY_MISMATCH": "企业微信本地配置与当前企业不一致，请确认企业后重新启用。",
+        "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "企业微信账号或企业已变化，收发已暂停。请确认当前企业后重新启用扩展。",
         "LOCAL_PROFILE_ENOENT": "请先登录企业微信后再启用",
         "LOCAL_PROFILE_EPERM": "无法读取企业微信本地数据，请检查文件访问权限",
         "LOCAL_PROFILE_EACCES": "无法读取企业微信本地数据，请检查文件访问权限",
@@ -132,7 +135,10 @@
         "PROFILE_CHANGED_NO_RETRY": "WeCom is switching accounts. Try enabling again shortly.",
         "LOCAL_DATABASE_CONFIGURATION_REQUIRED": "No local WeCom account found. Sign in on this computer and re-enable the extension.",
         "LOCAL_DATABASE_DIRECTORY_MISMATCH": "Local data does not match the saved account. Check the account signed in to WeCom.",
-        "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "The signed-in account or data folder changed. Re-enable the extension.",
+        "VID_NOT_CURRENT_OWN_ACCOUNT": "WeCom user details do not match the signed-in account. Check the account and re-enable the extension.",
+        "LOCAL_COMPANY_ID_MISSING": "WeCom company details are missing. Switch to the intended company and re-enable the extension.",
+        "LOCAL_COMPANY_MISMATCH": "The local WeCom configuration does not match the current company. Check the company and re-enable the extension.",
+        "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "The WeCom account or company changed. Messaging is paused. Check the current company and re-enable the extension.",
         "LOCAL_PROFILE_ENOENT": "Sign in to WeCom before enabling the extension.",
         "LOCAL_PROFILE_EPERM": "Cannot read WeCom data. Check file permissions.",
         "LOCAL_PROFILE_EACCES": "Cannot read WeCom data. Check file permissions.",

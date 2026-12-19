@@ -22,7 +22,10 @@ export class Sender {
   private opening?: { roomid: string; done: Promise<void> };
   constructor(
     private resolve: (roomid: string) => string,
-    private script = "",
+    private script: string | undefined,
+    private verify: () => void,
+    private pause: () => never,
+    private profile?: { profiles: string; selection: string },
   ) {}
   close() {
     this.closed = true;
@@ -57,6 +60,7 @@ export class Sender {
     }
     await this.opening?.done.catch(() => {});
     for (const payload of payloads) {
+      this.verify();
       const target = this.resolve(data.roomid);
       if (!target || /[\r\n\0]/.test(target)) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
       await this.run(target, payload);
@@ -71,12 +75,13 @@ export class Sender {
 
   private async run(target: string, payload?: Payload) {
     if (this.closed) throw Error("LOCAL_SENDER_CLOSED");
+    this.verify();
     const command = this.script ? [this.script] : clientCommand();
     if (this.script && !path.isAbsolute(this.script))
       throw Error("INVALID_SEND_SCRIPT");
     const child = Bun.spawn(command, {
       windowsHide: true,
-      stdin: new Response(JSON.stringify({ searchName: target, ...payload })),
+      stdin: new Response(JSON.stringify({ searchName: target, ...payload, profile: this.script ? undefined : this.profile })),
       stdout: "ignore",
       stderr: "pipe",
     });
@@ -90,6 +95,7 @@ export class Sender {
     try {
       if ((await child.exited) !== 0) {
         let detail = await diagnostics;
+        if (detail.includes("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED")) this.pause();
         if (payload) {
           const isText = "text" in payload;
           detail = detail.split(isText ? payload.text : payload.filePath).join(isText ? "<text>" : "<file>");

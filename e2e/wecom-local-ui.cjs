@@ -139,10 +139,19 @@ async function main() {
     await checkSimplePage();
     assert.equal(await page.locator('[id*="agent-enabled"],[id*="agent-binary"]').count(),0);
     report.checks.push("client installs a real NPM bundle; the extension opens without account fields, a save button or Codex configuration");
-    for(const mode of ["transport-failure","wrong-account","wrong-key","missing-login","permission-denied"]){
+    const failures = {
+      "missing-company": "企业微信缺少企业信息，请确认已进入目标企业后重新启用。",
+      "wrong-company": "企业微信本地配置与当前企业不一致，请确认企业后重新启用。",
+      "wrong-gid": "企业微信用户与当前登录账号不一致，请确认账号后重新启用。",
+      "empty-gid": "企业微信用户与当前登录账号不一致，请确认账号后重新启用。",
+      "transport-failure": "账号初始化未完成，请检查网络后重新启用扩展。",
+      "missing-login": "请先登录企业微信后再启用",
+    };
+    for(const mode of [...Object.keys(failures),"wrong-account","wrong-key","permission-denied"]){
       fs.writeFileSync(modeFile,mode);
       const before=calls();
       if (mode === "permission-denied") {
+        await page.locator("#notice.bad").waitFor({state:"hidden"});
         await detail.locator("#feature-wecom-local").click();
         const failure = detail.locator("#extension-enable-error");
         await failure.waitFor();
@@ -163,6 +172,13 @@ async function main() {
         assert.equal(enableRequests, attempts + 1);
         report.checks.push("macOS Files & Folders action retries once on return and stops if still denied");
         report.checks.push("A failed enable displays one translated permission error and logs its public error code");
+      } else if (mode in failures) {
+        const attempts = enableRequests;
+        await detail.locator("#feature-wecom-local").click();
+        await wait(() => enableRequests === attempts + 1);
+        const failure = detail.locator("#extension-enable-error");
+        await wait(async () => (await failure.innerText({timeout: 500})).trim() === failures[mode]);
+        assert.equal(calls() - before, mode === "transport-failure" ? 1 : 0);
       } else {
         await assert.rejects(rpc("SetExtensionEnabled",["wecom-local",true]));
       }
@@ -303,6 +319,29 @@ async function main() {
     report.checks.push("actual encrypted-database read failures use extension-owned Chinese/English recovery messages; restoring the synthetic database resumes reading");
 
     await page.locator("#nav-extensions").click();await page.locator("#extension-wecom-local").click();
+    const selector = path.join(root,"profile-home/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/setting.json");
+    const original = fs.readFileSync(selector);
+    const beforeSwitch = scriptCalls();
+    const savedCursor = fs.readFileSync(cursorFile, "utf8");
+    fs.writeFileSync(selector, JSON.stringify({CurrentProfile:"b".repeat(32)}));
+    const changed = "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED";
+    await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].error === changed);
+    await wait(async()=> (await page.locator("#wecom-local-status").innerText()).includes("收发已暂停"));
+    await page.screenshot({path:path.join(root, "company-switch.png")});
+    fs.writeFileSync(selector, original);
+    await pause(1250);
+    assert.equal((await rpc("State")).messageChannels["wecom-local"].error,changed);
+    const afterSwitch = await fetch(endpoint, {
+      method: "POST",
+      headers: { ...headers, "Mcp-Session-Id": init.headers.get("mcp-session-id") },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "company-switch", method: "tools/call", params: {name:"messages_send",arguments:{target_room_id:room.id,text:"blocked after switch"}} }),
+    });
+    const blocked = await afterSwitch.json();
+    assert.equal(afterSwitch.status, 200);
+    assert(blocked.result.isError || ["failed","unknown"].includes(blocked.result.structuredContent?.status));
+    assert.equal(scriptCalls(), beforeSwitch);
+    assert.equal(fs.readFileSync(cursorFile,"utf8"), savedCursor);
+    report.checks.push("Windows allows a missing global ID, rejects conflicting identities and missing company, and pauses polling and MCP sends after switching companies even when switching back");
     await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="stopped");
     const queried=calls();await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");assert.equal(calls(),queried);
     await page.locator("#feature-wecom-local").click();await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="stopped");
