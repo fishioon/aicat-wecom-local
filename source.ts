@@ -3,7 +3,6 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
-const maxImage = 128 << 20;
 const mediaTypes = new Set(["image", "voice", "file", "video", "emotion"]);
 import { conversationType, isGroupRoom, messageBody, replyClientID } from "./content";
 
@@ -37,8 +36,7 @@ const stamp = (files: string[]) =>
   files.map((file, index) => {
     try {
       const st = fs.statSync(file, { bigint: true });
-      if (!st.isFile() || st.size > BigInt(maxImage))
-        throw Error("SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR");
+      if (!st.isFile()) throw Error("DATABASE_NOT_REGULAR");
       if (index === 1 && st.size === 0n) return null;
       return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
     } catch (error) {

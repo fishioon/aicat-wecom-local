@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -77,7 +77,10 @@
         "LOCAL_DATABASE_READ_FAILED": "无法读取企业微信的本地消息。请确认企业微信已登录，且 AiCat 有权访问本地数据。",
         "LOCAL_DATABASE_OPEN_FAILED": "无法读取企业微信的本地消息。请确认企业微信已登录，且 AiCat 有权访问本地数据。",
         "DATABASE_INTEGRITY_CHECK_FAILED": "企业微信本地数据校验失败。请确认当前登录账号后重新启用扩展。",
-        "SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR": "数据库文件不可用或超出大小限制。",
+        "DATABASE_NOT_REGULAR": "企业微信消息库或日志文件不可用，请检查本地数据目录。",
+        "DATABASE_CHANGED_NO_RETRY": "企业微信消息库在验证时被替换，请确认账号后重新启用。",
+        "DATABASE_NOT_FOUND": "未找到企业微信消息库，请登录并等待同步完成后重新启用。",
+        "SOURCE_SIZE": "企业微信配置文件或客户端程序超过读取上限，请检查客户端版本与本地配置。",
         "SOURCE_CHANGED_DURING_SNAPSHOT": "数据库正在变化，稍后自动重试。",
         "INVALID_CURSOR": "读取进度不可用，已暂停读取。",
         "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。",
@@ -118,7 +121,10 @@
         "LOCAL_DATABASE_READ_FAILED": "Cannot read local messages. Check that you are signed in to WeCom and AiCat can access its local data.",
         "LOCAL_DATABASE_OPEN_FAILED": "Cannot read local messages. Check that you are signed in to WeCom and AiCat can access its local data.",
         "DATABASE_INTEGRITY_CHECK_FAILED": "WeCom data verification failed. Check the signed-in account and re-enable the extension.",
-        "SOURCE_FILE_TOO_LARGE_OR_NOT_REGULAR": "The database file is unavailable or exceeds the size limit.",
+        "DATABASE_NOT_REGULAR": "The WeCom database or WAL is unavailable. Check the data directory.",
+        "DATABASE_CHANGED_NO_RETRY": "The WeCom database was replaced during verification. Check the account and re-enable the extension.",
+        "DATABASE_NOT_FOUND": "WeCom database not found. Sign in, wait for sync to finish and re-enable the extension.",
+        "SOURCE_SIZE": "A WeCom configuration file or executable exceeds the size limit. Check the client version and configuration.",
         "SOURCE_CHANGED_DURING_SNAPSHOT": "The database is changing. Retrying shortly.",
         "INVALID_CURSOR": "Saved progress is unavailable. Reading is paused.",
         "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused.",

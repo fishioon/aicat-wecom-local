@@ -1,14 +1,9 @@
-import {loadProfile, signature, stable} from "./client-profile";
+import {loadProfile, stable} from "./client-profile";
 import {windowsContext} from "./windows-client";
 export {loadProfile};
 import { createDecipheriv, createHash, randomInt } from "node:crypto";
-import {
-  existsSync,
-  mkdtempSync,
-  writeFileSync,
-  rmSync,
-} from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { request as httpsRequest } from "node:https";
@@ -161,23 +156,27 @@ export function loadContext(
     key.fill(0);
   }
 }
-export function snapshot(source: string, target: string) {
-  const files = [source, source + "-wal"];
-  const signatures = files.map((file) =>
-    existsSync(file) ? signature(file) : null,
-  );
-  if (!signatures[0]) fail("DATABASE_NOT_FOUND");
-  const buffers = files.map((file, i) => (signatures[i] ? stable(file) : null));
-  if (buffers[0]!.subarray(0, 16).equals(Buffer.from("SQLite format 3\0")))
-    fail("DATABASE_ALREADY_PLAINTEXT");
-  for (let i = 0; i < files.length; i++) {
-    if ((existsSync(files[i]) ? signature(files[i]) : null) !== signatures[i])
-      fail("DATABASE_CHANGED_NO_RETRY");
-    if (buffers[i])
-      writeFileSync(target + (i ? "-wal" : ""), buffers[i]!, {
-        mode: 0o600,
-        flag: "wx",
-      });
+function databaseIdentity(file: string) {
+  const info = statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!info) return fail("DATABASE_NOT_FOUND");
+  const wal = statSync(file + "-wal", { throwIfNoEntry: false });
+  if (!info.isFile() || (wal && !wal.isFile())) fail("DATABASE_NOT_REGULAR");
+  return [info.dev, info.ino].join(":");
+}
+
+function inspectDatabase(file: string) {
+  const identity = databaseIdentity(file);
+  const fd = openSync(file, "r");
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    if ([info.dev, info.ino].join(":") !== identity) fail("DATABASE_CHANGED_NO_RETRY");
+    const header = Buffer.alloc(16);
+    if (readSync(fd, header, 0, header.length, 0) !== header.length)
+      fail("DATABASE_INTEGRITY_CHECK_FAILED");
+    if (header.equals(Buffer.from("SQLite format 3\0"))) fail("DATABASE_ALREADY_PLAINTEXT");
+    return identity;
+  } finally {
+    closeSync(fd);
   }
 }
 export function post(packet: Buffer, head: string): Promise<Buffer> {
@@ -229,12 +228,11 @@ export async function initialize(
   transport = post,
   onStage = (_stage: string) => {},
 ) {
-  onStage("DATABASE_SNAPSHOT");
-  const directory = mkdtempSync(join(tmpdir(), "aicat-wecom-init-"));
+  onStage("DATABASE_PREFLIGHT");
   let key: Buffer | undefined;
   try {
-    const file = join(directory, "message.db");
-    snapshot(context.dbPath, file);
+    const file = context.dbPath;
+    const identity = inspectDatabase(file);
     const sequence = randomInt(1, 0x7ffffffe);
     const prepared = request(context, sequence);
     onStage("KEY_QUERY");
@@ -244,12 +242,16 @@ export async function initialize(
       sequence,
     );
     onStage("DATABASE_VERIFICATION");
+    if (databaseIdentity(file) !== identity) fail("DATABASE_CHANGED_NO_RETRY");
     const db = openDatabase(file, key.toString("base64"));
     try {
+      db.exec("BEGIN");
       const check = db.query("PRAGMA quick_check").values();
       if (check.length !== 1 || check[0][0] !== "ok")
-        fail("STOCK_QUICK_CHECK_FAILED");
+        fail("DATABASE_INTEGRITY_CHECK_FAILED");
       db.query("SELECT message_id FROM message_table LIMIT 0").all();
+      db.exec("ROLLBACK");
+      if (databaseIdentity(file) !== identity) fail("DATABASE_CHANGED_NO_RETRY");
     } finally {
       db.close();
     }
@@ -263,7 +265,6 @@ export async function initialize(
     context.sk2.fill(0);
     context.hkey.fill(0);
     context.ticket.fill(0);
-    rmSync(directory, { recursive: true, force: true });
   }
 }
 if (import.meta.main) {
@@ -286,12 +287,7 @@ if (import.meta.main) {
     }
     const context = loadContext(undefined, onStage);
     if (process.argv.includes("--preflight")) {
-      const directory = mkdtempSync(join(tmpdir(), "aicat-wecom-preflight-"));
-      try {
-        snapshot(context.dbPath, join(directory, "message.db"));
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
-      }
+      inspectDatabase(context.dbPath);
       process.stdout.write('{"preflight":true}\n');
     } else
       process.stdout.write(

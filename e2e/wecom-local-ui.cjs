@@ -26,7 +26,7 @@ const report = {
   command: process.argv.join(" "),
   binarySHA256: createHash("sha256").update(fs.readFileSync(binary)).digest("hex"),
   checks: [],
-  initializationTransport: "Synthetic CGI3029 boundary; real Bun TS crypto, SQLite3MC snapshot verification, Go bindings and private storage",
+  initializationTransport: "Synthetic CGI3029 boundary; real Bun TS crypto, SQLite3MC read transaction verification, Go bindings and private storage",
   coverage:
     "Headless Chromium with hidden e2e native app; real TS reader and Room service; no WKWebView pointer or native-window acceptance.",
 };
@@ -221,8 +221,17 @@ async function main() {
     const before=calls();await page.locator("#feature-wecom-local").click();
     await detail.locator("#open-files-and-folders").click();
     fs.writeFileSync(modeFile,"compressed");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");
+    const dbFiles = ["message.db", "message.db-wal"].map(name => path.join(fixture, "database", name));
+    const sizes = dbFiles.map(file => fs.statSync(file).size);
+    try {
+      for (const file of dbFiles) fs.truncateSync(file, 128 * 1024 * 1024 + 4096);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await wait(async()=> (await rpc("State")).messageChannels["wecom-local"].phase==="connected");
+      await wait(async()=> (await rpc("ListRooms")).length>0);
+      report.checks.push("first connection verifies the database and imports committed WAL messages with both files above 128 MiB");
+    } finally {
+      dbFiles.forEach((file, i) => fs.truncateSync(file, sizes[i]));
+    }
     await detail.locator("#extension-enable-error").waitFor({state:"detached"});
     report.checks.push("granting permission and returning to the extension completes activation");
     assert.equal(calls(),before+1);
