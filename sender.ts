@@ -23,7 +23,7 @@ export class Sender {
   constructor(
     private resolve: (roomid: string) => string,
     private script: string | undefined,
-    private verify: () => void,
+    private verify: (force?: boolean) => void,
     private pause: () => never,
     private profile?: { profiles: string; selection: string },
   ) {}
@@ -75,7 +75,7 @@ export class Sender {
 
   private async run(target: string, payload?: Payload) {
     if (this.closed) throw Error("LOCAL_SENDER_CLOSED");
-    this.verify();
+    this.verify(true);
     const command = this.script ? [this.script] : clientCommand();
     if (this.script && !path.isAbsolute(this.script))
       throw Error("INVALID_SEND_SCRIPT");

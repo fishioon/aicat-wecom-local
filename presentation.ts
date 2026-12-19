@@ -7,7 +7,7 @@ import type { LocalConfig } from "./source";
 
 type Person = { name: string; avatar: string };
 export type Presentation = { roomid: string; name: string; avatar: string; kind: string; members: Record<string, Person> };
-type RoomProfile = { senders: string; value: Presentation; searchName: string };
+type RoomProfile = { value: Presentation; searchName: string };
 const text = (value: unknown) => typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
 function avatar(value: unknown) {
   if (typeof value !== "string" || value.length > 4096) return "";
@@ -22,18 +22,58 @@ function rows(db: Database | undefined, sql: string, ...args: (string | bigint)[
   catch { return []; }
 }
 export class PresentationReader {
-  private signature = "";
   private cached: Presentation[] = [];
   private profilesSignature = "";
   private byRoom = new Map<string, RoomProfile>();
+  private recent = new Map<string, Set<string>>();
+  private dirty = new Set<string>();
+  private seeded = false;
+  private directNames?: Set<string>;
   constructor(private config: LocalConfig) {}
-  conversationName(messages: Database, roomid: string, groups: ReadonlyMap<string, string>) {
+
+  seed(messages: Database, position: bigint) {
+    if (this.seeded) return;
+    if (position > 0n) {
+      const rows = messages.query<{ room: string; sender: bigint | null }, [bigint]>(
+        "SELECT conversation_id AS room, sender_id AS sender FROM message_table WHERE message_id<=? ORDER BY message_id DESC LIMIT 5000",
+      ).all(position);
+      for (const row of rows.reverse()) this.observe(row.room, row.sender);
+    }
+    this.seeded = true;
+  }
+
+  observe(room: string, sender: bigint | null) {
+    if (typeof room !== "string" || !room || Buffer.byteLength(room) > 256 || /[\x00\r\n]/.test(room)) return;
+    let members = this.recent.get(room);
+    if (members) {
+      this.recent.delete(room);
+    } else {
+      members = new Set();
+      if (this.recent.size >= 5000) {
+        const oldest = this.recent.keys().next().value!;
+        this.recent.delete(oldest);
+        if (this.byRoom.has(oldest)) this.dirty.add(oldest);
+        else this.dirty.delete(oldest);
+      }
+      this.dirty.add(room);
+    }
+    this.recent.set(room, members);
+    if (!sender || sender <= 0n) return;
+    const id = String(sender);
+    if (!members.delete(id)) this.dirty.add(room);
+    members.add(id);
+    if (members.size > 64) members.delete(members.values().next().value!);
+  }
+
+  conversationName(roomid: string, groups: ReadonlyMap<string, string>) {
     const peer = directRoomPeer(roomid, this.config.accountId);
     if (peer) return directSearchTarget(this.config, peer);
     const name = groups.get(roomid);
     if (!name) return "";
-    this.read(messages, groups);
+    this.read(groups, true);
     const key = name.toLowerCase();
+    if (!this.directNames) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
+    if (this.directNames.has(key)) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
     for (const [id, profile] of this.byRoom) {
       if (id !== roomid && profile.searchName.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
     }
@@ -52,16 +92,16 @@ export class PresentationReader {
     return name;
   }
 
-  read(messages: Database, groups: ReadonlyMap<string, string>): Presentation[] {
-    const files = ["message.db", "user.db", "session.db", "user_extend.db"].flatMap(name => [name, name + "-wal"]);
+  read(groups: ReadonlyMap<string, string>, checkTargets = false): Presentation[] {
+    const files = ["user.db", "session.db", "user_extend.db"].flatMap(name => [name, name + "-wal"]);
     const stamps = files.map(name => {
-      try { const s = fs.statSync(path.join(this.config.dataDir, name), { bigint: true }); return `${s.ino}:${s.size}:${s.mtimeNs}`; }
+      try { const s = fs.statSync(path.join(this.config.dataDir, name), { bigint: true }); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; }
       catch { return ""; }
     });
-    const groupNames = [...groups];
-    const signature = JSON.stringify([stamps, groupNames]);
-    const profilesSignature = JSON.stringify([stamps.slice(2), groupNames]);
-    if (signature === this.signature) return this.cached;
+    const profilesSignature = JSON.stringify([stamps, [...groups]]);
+    const refreshAll = profilesSignature !== this.profilesSignature;
+    if (refreshAll) this.directNames = undefined;
+    if (!refreshAll && !this.dirty.size && (!checkTargets || this.directNames)) return this.cached;
     const opened: Database[] = [];
     const open = (name: string) => {
       try { const db = openDatabase(path.join(this.config.dataDir, name), this.config.key); opened.push(db); return db; }
@@ -77,31 +117,21 @@ export class PresentationReader {
         const robot = user ? undefined : rows(users, "SELECT name,head_url FROM room_robot WHERE robotid=?", id)[0];
         return { name: text(colleague?.remark_name) || text(external?.real_remarks) || text(external?.remarks) || text(user?.name) || text(user?.english_name) || text(robot?.name), avatar: avatar(user?.avator_url || robot?.head_url) };
       };
-      const result: Presentation[] = [];
-      const next = new Map<string, RoomProfile>();
-      const rooms = rows(messages, "SELECT DISTINCT conversation_id AS id FROM message_table LIMIT 5000")
-        .filter(({ id }) => !isGroupRoom(id) || groups.has(id));
-      const sendersByRoom = new Map<string, Set<string>>(rooms.map(({ id }) => [id, new Set()]));
-      const recent = messages.query<{ room: string; sender: bigint }, []>(`
-        SELECT conversation_id AS room, sender_id AS sender FROM message_table
-        WHERE sender_id > 0 ORDER BY message_id DESC
-      `);
-      let remaining = sendersByRoom.size;
-      for (const row of recent.iterate()) {
-        const ids = sendersByRoom.get(row.room);
-        if (!ids || ids.size === 64) continue;
-        ids.add(String(row.sender));
-        if (ids.size === 64 && --remaining === 0) break;
+      if (checkTargets && !this.directNames) {
+        const names = new Set<string>();
+        const contacts = sessions.query<{ id: string; name: string }>("SELECT id,name FROM conversation_table WHERE id LIKE 'S:%'");
+        for (const {id, name} of contacts.iterate()) {
+          const peer = directRoomPeer(id, this.config.accountId);
+          if (peer) names.add((person(peer).name || text(name)).toLowerCase());
+        }
+        this.directNames = names;
       }
-      for (const item of rooms) {
-        if (typeof item.id !== "string" || !item.id || Buffer.byteLength(item.id) > 256 || /[\x00\r\n]/.test(item.id)) continue;
-        const roomid = item.id;
-        const recentSenders = Array.from(sendersByRoom.get(roomid) ?? []);
-        const senders = JSON.stringify(recentSenders);
-        const previous = this.byRoom.get(roomid);
-        if (profilesSignature === this.profilesSignature && previous?.senders === senders) {
-          next.set(roomid, previous);
-          result.push(previous.value);
+      if (!refreshAll && !this.dirty.size) return this.cached;
+      const next = refreshAll ? new Map<string, RoomProfile>() : new Map(this.byRoom);
+      for (const roomid of refreshAll ? this.recent.keys() : this.dirty) {
+        const recentSenders = this.recent.get(roomid);
+        if (!recentSenders || (isGroupRoom(roomid) && !groups.has(roomid))) {
+          next.delete(roomid);
           continue;
         }
         const session = rows(sessions, "SELECT name,personal_room_avatar_url FROM conversation_table WHERE id=?", roomid)[0];
@@ -122,14 +152,13 @@ export class PresentationReader {
         const fallback = appID ? `应用通知 · ${appID}` : "";
         const searchName = group ? groups.get(roomid)! : (peer ? members[peer]?.name : "") || text(session?.name);
         const value = { roomid, name: searchName || fallback, avatar: avatar(session?.personal_room_avatar_url) || (peer ? members[peer]?.avatar : "") || "", kind: peer ? "direct" : group ? "group" : "system", members };
-        result.push(value);
-        next.set(roomid, { senders, value, searchName });
+        next.set(roomid, { value, searchName });
       }
       this.byRoom = next;
       this.profilesSignature = profilesSignature;
-      this.signature = signature;
-      this.cached = result;
-      return result;
+      this.dirty.clear();
+      this.cached = Array.from(next.values(), profile => profile.value);
+      return this.cached;
     } finally { for (const db of opened) db.close(); }
   }
 }

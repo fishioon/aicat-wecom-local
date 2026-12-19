@@ -246,10 +246,7 @@ export async function initialize(
     const db = openDatabase(file, key.toString("base64"));
     try {
       db.exec("BEGIN");
-      const check = db.query("PRAGMA quick_check").values();
-      if (check.length !== 1 || check[0][0] !== "ok")
-        fail("DATABASE_INTEGRITY_CHECK_FAILED");
-      db.query("SELECT message_id FROM message_table LIMIT 0").all();
+      db.query("SELECT message_id FROM message_table ORDER BY message_id DESC LIMIT 1").get();
       db.exec("ROLLBACK");
       if (databaseIdentity(file) !== identity) fail("DATABASE_CHANGED_NO_RETRY");
     } finally {

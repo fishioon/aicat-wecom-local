@@ -3,7 +3,7 @@ import path from "node:path";
 import { Source, digest, type LocalConfig, type Position } from "./source";
 import { Sender } from "./sender";
 import { openAccount } from "./account";
-import { requireActiveIdentity, type ActiveIdentity } from "./client-profile";
+import { identityGuard } from "./client-profile";
 import type { Presentation } from "./presentation";
 import { GroupRemarksReader, readRoomRemarks } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
@@ -31,7 +31,7 @@ export type API = {
 export function createChannel(api: API) {
   const root = api.stateDirectory;
   let local: LocalConfig;
-  let active: ActiveIdentity | undefined;
+  let checkIdentity: ReturnType<typeof identityGuard> | undefined;
   let paused = false;
   let identity: string;
   let source: Source|undefined, sender: Sender|undefined;
@@ -63,12 +63,11 @@ export function createChannel(api: API) {
     }
     throw Error(accountChanged);
   }
-  function verifyAccount() {
+  function verifyAccount(force = false) {
     if (paused) throw Error(accountChanged);
     if (closed) throw Error("LOCAL_SENDER_CLOSED");
-    if (!active) return;
     try {
-      requireActiveIdentity(active);
+      checkIdentity?.(force);
     } catch {
       pauseAccount();
     }
@@ -115,8 +114,7 @@ export function createChannel(api: API) {
       if (paused || closed) return;
       const groups = groupRemarks.read();
       if (groupRemarks.unavailable) profileIssue ||= "LOCAL_GROUP_REMARKS_UNAVAILABLE";
-      const rows=source.updates(cursor, groups);
-      const current = source.presentations(groups);
+      const { rows, presentations: current } = source.poll(cursor, groups);
       const changed = current && current !== presented ? current
         .filter(presentation => !publishedRooms.has(presentation))
         .map(presentation => ({ presentation, signature: JSON.stringify(presentation) }))
@@ -166,7 +164,8 @@ export function createChannel(api: API) {
   return {
     async open() {
       const { profile, configuration } = await openAccount(api.configuration, api.native.userHome, api.native.initializer, api.userInitiated);
-      active = profile.identity;
+      const active = profile.identity;
+      if (active) checkIdentity = identityGuard(active);
       local = configuration;
       identity = digest(local.accountId + "\0" + local.dataDir);
       const sourceIdentity = "aicat-channel://wecom-local/" + identity;
@@ -188,7 +187,6 @@ export function createChannel(api: API) {
         emotionCacheDirectory = profile.emotionCacheDirectory;
       fs.mkdirSync(root,{recursive:true,mode:0o700});
       source=new Source(local);
-      source.refresh();
       sender = new Sender(
         (roomid) => source?.conversationName(roomid, groupRemarks.read()) ?? "",
         api.native.sendScript, verifyAccount, pauseAccount,

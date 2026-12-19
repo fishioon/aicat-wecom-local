@@ -3,15 +3,18 @@ import {homedir} from "node:os";
 import {join} from "node:path";
 import {MAX, fail, parse, integer, bytes} from "./key-protocol";
 const json = (data: Buffer) => JSON.parse(data.toString("utf8"));
-export function signature(path: string): string {
+function fileState(path: string) {
   const s = statSync(path, { bigint: true });
-  return [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
+  return { size: s.size, stamp: [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":") };
+}
+export function signature(path: string): string {
+  return fileState(path).stamp;
 }
 export function stable(path: string, limit = 128 * 1024 * 1024): Buffer {
-  const before = signature(path);
-  if (statSync(path).size > limit) fail("SOURCE_SIZE");
+  const before = fileState(path);
+  if (before.size > BigInt(limit)) fail("SOURCE_SIZE");
   const data = readFileSync(path);
-  if (!data.equals(readFileSync(path)) || signature(path) !== before)
+  if (BigInt(data.length) !== before.size || signature(path) !== before.stamp)
     fail("SOURCE_CHANGED_NO_RETRY");
   return data;
 }
@@ -31,12 +34,14 @@ function profilePaths(root: string) {
 }
 
 function selectedProfile(profiles: string) {
-  const selection = json(stable(join(profiles, "setting.json"))).CurrentProfile;
+  const settings = join(profiles, "setting.json");
+  const before = signature(settings);
+  const selection = json(stable(settings)).CurrentProfile;
   if (typeof selection !== "string" || !/^[0-9a-f]{32}$/i.test(selection))
     fail("PROFILE_SELECTOR");
   const document = json(stable(join(profiles, selection, "io_data.json")));
   const user = parse(base64(document.user_info));
-  if (json(stable(join(profiles, "setting.json"))).CurrentProfile !== selection)
+  if (signature(settings) !== before)
     fail("PROFILE_CHANGED_NO_RETRY");
 
   const vid = integer(user, 1), gid = integer(user, 24), corpid = integer(user, 13);
@@ -57,6 +62,21 @@ export function requireActiveIdentity(expected: ActiveIdentity) {
   if (current.selection !== expected.selection || current.vid !== expected.vid ||
       current.gid !== expected.gid || current.corpid !== expected.corpid)
     fail("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
+}
+
+export function identityGuard(expected: ActiveIdentity) {
+  const settings = join(expected.profiles, "setting.json");
+  const profile = join(expected.profiles, expected.selection, "io_data.json");
+  let verified = "";
+  return (force = false) => {
+    const selector = signature(settings);
+    const stamp = selector + "/" + signature(profile);
+    if (force || stamp !== verified) {
+      requireActiveIdentity(expected);
+      verified = stamp;
+    }
+    if (signature(settings) !== selector) fail("PROFILE_CHANGED_NO_RETRY");
+  };
 }
 
 export function currentAccount(root: string) {

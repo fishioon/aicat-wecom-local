@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"

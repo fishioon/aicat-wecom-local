@@ -160,7 +160,7 @@ export async function run(fixture: string, root: string) {
     });
     writeFileSync(
       join(root, "initialization-verified"),
-      "SQLite3MC quick_check ok\n",
+      "SQLite3MC message_table read ok\n",
       { mode: 0o600 },
     );
     process.stdout.write(JSON.stringify(result) + "\n");

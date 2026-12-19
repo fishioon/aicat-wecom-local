@@ -83,12 +83,6 @@ export class Source {
       next = openDatabase(dbFile, this.config.key);
       next.exec("BEGIN");
       reading = true;
-      const result = next.query("PRAGMA quick_check").all() as Record<
-        string,
-        unknown
-      >[];
-      if (result.length !== 1 || Object.values(result[0])[0] !== "ok")
-        throw Error("DATABASE_INTEGRITY_CHECK_FAILED");
       next
         .query(
           "SELECT message_id,server_id,sequence,sender_id,conversation_id,content_type,send_time,flag,content FROM message_table LIMIT 0",
@@ -117,6 +111,11 @@ export class Source {
       next?.close();
     }
   }
+  poll(cursor: Position, groups: ReadonlyMap<string, string>) {
+    const rows = this.updates(cursor, groups);
+    return { rows, presentations: this.presentation.read(groups) };
+  }
+
   updates(cursor: Position, groups: ReadonlyMap<string, string>) {
     this.refresh();
     if (
@@ -127,6 +126,7 @@ export class Source {
     this.db!.exec("BEGIN");
     try {
       const position = BigInt(cursor.position);
+      this.presentation.seed(this.db!, position);
       const extra = this.hasReplyColumns ? "CAST(extra_content AS BLOB)" : "NULL";
       const rows = this.db!.query(
         `SELECT message_id,server_id,sequence,sender_id,conversation_id,content_type,send_time,flag,content,${extra} AS extra_content FROM message_table WHERE message_id>? ORDER BY message_id LIMIT 500`,
@@ -137,6 +137,7 @@ export class Source {
         if (row.message_id <= position) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
         const next = { position: String(row.message_id) };
         if (!row.conversation_id || (isGroupRoom(row.conversation_id) && !groups.has(row.conversation_id))) {
+          this.presentation.observe(row.conversation_id, null);
           result.push({ cursor: next });
           continue;
         }
@@ -190,6 +191,7 @@ export class Source {
           ...(!row.sender_id ? { sender_kind: "room" } : {}),
           ...(mediaTypes.has(type) ? { media_status: "metadata_only" } : {}),
         };
+        this.presentation.observe(row.conversation_id, row.sender_id);
         result.push({
           message,
           cursor: next,
@@ -208,14 +210,9 @@ export class Source {
     if (parents.length === 1) return `wecom-local:${parents[0].message_id}`;
   }
 
-  presentations(groups: ReadonlyMap<string, string>) {
-    this.refresh();
-    return this.presentation.read(this.db!, groups);
-  }
-
   conversationName(roomid: string, groups: ReadonlyMap<string, string>) {
     this.refresh();
-    return this.presentation.conversationName(this.db!, roomid, groups);
+    return this.presentation.conversationName(roomid, groups);
   }
 
   latestCursor(): Position {

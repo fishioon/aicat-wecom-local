@@ -84,34 +84,37 @@ def main():
     try:
         insert(1, room, '历史消息不导入')
         insert(2, '', '无会话的历史记录', 675)
+        db.executemany('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',
+                       ((i, i, i, 9007199254740997, room, 2, 1, 0, fixture.proto('历史消息')) for i in range(3, 5004)))
+        db.commit()
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         fixture.publish(db_path, target)
         start()
-        wait(lambda: position() == '2')
+        wait(lambda: position() == '5003')
         time.sleep(1.2)
         assert messages() == []
-        report['checks'].append('First open saves latest cursor and anchor; historical messages and conversationless type 675 records do not enter Rooms or block polling')
+        report['checks'].append('First open saves the latest cursor and anchor across 5003 rows; historical messages and conversationless type 675 records do not enter Rooms or block polling')
         idle_statuses = reader_statuses()
         assert idle_statuses[-1] == 'connected'
         time.sleep(2.2)
         assert reader_statuses() == idle_statuses
         report['checks'].append('Idle polls do not repeat the connected status')
 
-        insert(3, room, '运行中的新消息')
+        insert(5004, room, '运行中的新消息')
         fixture.publish(db_path, target)
-        wait(lambda: position() == '3')
+        wait(lambda: position() == '5004')
         assert len(messages()) == 1 and messages()[0]['text']['content'] == '运行中的新消息'
         report['checks'].append('Real encrypted WAL new message reaches Room and advances cursor after persistence')
         stop()
-        insert(4, room, '停用期间的新消息')
+        insert(5005, room, '停用期间的新消息')
         fixture.publish(db_path, target)
         start()
-        wait(lambda: position() == '4')
+        wait(lambda: position() == '5005')
         assert len(messages()) == 2 and messages()[1]['text']['content'] == '停用期间的新消息'
         report['checks'].append('Restart retains existing cursor and imports offline messages rather than resetting baseline')
         stop(crash=True)
         start()
-        wait(lambda: position() == '4')
+        wait(lambda: position() == '5005')
         time.sleep(1.5)
         assert len(messages()) == 2
         report['checks'].append('Crash restart preserves acknowledged cursor without replaying historical or completed records')
