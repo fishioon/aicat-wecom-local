@@ -1,283 +1,462 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { Source, digest, type LocalConfig, type Position } from "./source";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Source, type LocalConfig } from "./source";
 import { Sender } from "./sender";
 import { openAccount } from "./account";
 import { identityGuard } from "./client-profile";
-import type { Presentation } from "./presentation";
 import { GroupRemarksReader, readRoomRemarks } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
 import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
-import { SelfProfileReader, profileDefaults } from "./self-profile";
+import { SelfProfileReader } from "./self-profile";
 
-const stateVersion = 2;
+const stateDir = process.env.AICAT_STATE_DIR || path.join(os.tmpdir(), "aicat-wecom-local");
+const token = process.env.AICAT_TOKEN || "";
+const portFile = process.env.AICAT_PORT_FILE || "";
+const userHome = process.env.AICAT_USER_HOME || os.homedir();
+const initializerPath = process.env.AICAT_NATIVE_INITIALIZER;
+const sendScriptPath = process.env.AICAT_NATIVE_SEND_SCRIPT;
+const expectedAuth = token ? Buffer.from("Bearer " + token) : null;
+const maxFile = 32 * 1024 * 1024;
+const longPollMs = 30000;
+
+const json = (value: unknown, status = 200) =>
+  Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+const fail = (error: string, status = 400) => json({ error }, status);
 
 function validPosition(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
-export type API = {
-  stateDirectory: string;
-  configuration: Partial<LocalConfig>;
-  userInitiated: boolean;
-  native: { userHome: string; initializer?: string; sendScript?: string };
-  signal: AbortSignal;
-  updateRoom(presentation: Record<string, unknown>): Promise<unknown>;
-  updateDefaults(template: ReturnType<typeof profileDefaults>): Promise<unknown>;
-  publish(messages: Record<string, unknown>[]): Promise<unknown>;
-  status(phase: string, error?: string): void;
-};
+const accountFile = path.join(stateDir, "account.json");
+const uploadsDir = path.join(stateDir, "uploads");
+const uploadedMedia = new Map<string, { file: string; dir: string; createdAt: number }>();
+const recentRequests = new Map<string, number>();
 
-export function createChannel(api: API) {
-  const root = api.stateDirectory;
-  let local: LocalConfig;
-  let checkIdentity: ReturnType<typeof identityGuard> | undefined;
-  let paused = false;
-  let identity: string;
-  let source: Source|undefined, sender: Sender|undefined;
-  let cursor: Position={position:"0"}, baseline=0n;
-  let closed=false, sending=false, timer: ReturnType<typeof setTimeout>|undefined;
-  let polling: Promise<void>=Promise.resolve();
-  let cursorFile="";
-  let imageCacheDirectory: string | undefined;
-  let fileCacheDirectory: string | undefined;
-  let videoCacheDirectory: string | undefined;
-  let voiceCacheDirectory: string | undefined;
-  let emotionCacheDirectory: string | undefined;
-  let selfProfile: SelfProfileReader;
-  let groupRemarks: GroupRemarksReader;
-  let profileVersion = "";
-  const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
-  const presentations=new Map<string,string>();
-  let presented: Presentation[] | undefined;
-  const publishedRooms = new WeakSet<Presentation>();
-  let lastStatus: { phase: "connected" | "error"; error: string } | undefined;
-  const accountChanged = "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED";
-  function pauseAccount(): never {
-    if (!paused) {
-      paused = true;
-      clearTimeout(timer);
-      sender?.close();
-      source?.close();
-      reportStatus("error", accountChanged);
+let local: LocalConfig | undefined;
+let checkIdentity: ReturnType<typeof identityGuard> | undefined;
+let paused = false;
+let source: Source | undefined;
+let sender: Sender | undefined;
+let selfProfile: SelfProfileReader | undefined;
+let groupRemarks: GroupRemarksReader | undefined;
+let imageCacheDirectory: string | undefined;
+let fileCacheDirectory: string | undefined;
+let videoCacheDirectory: string | undefined;
+let voiceCacheDirectory: string | undefined;
+let emotionCacheDirectory: string | undefined;
+let sending = false;
+let sendQueue = Promise.resolve();
+let pendingSends = 0;
+const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
+const mediaMeta = new Map<string, { roomid: string; msgtype: string }>();
+
+function readSavedConfig(): Partial<LocalConfig> {
+  try {
+    if (fs.existsSync(accountFile)) {
+      return JSON.parse(fs.readFileSync(accountFile, "utf8")) as Partial<LocalConfig>;
     }
-    throw Error(accountChanged);
+  } catch {}
+  return {};
+}
+
+function saveConfig(cfg: LocalConfig) {
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const temp = accountFile + ".next";
+  fs.writeFileSync(temp, JSON.stringify(cfg), { mode: 0o600 });
+  fs.renameSync(temp, accountFile);
+}
+
+function pauseAccount(): never {
+  if (!paused) {
+    paused = true;
+    sender?.close();
+    source?.close();
   }
-  function verifyAccount(force = false) {
-    if (paused) throw Error(accountChanged);
-    if (closed) throw Error("LOCAL_SENDER_CLOSED");
-    try {
-      checkIdentity?.(force);
-    } catch {
-      pauseAccount();
+  throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
+}
+
+function verifyAccount(force = false) {
+  if (paused) throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
+  try {
+    checkIdentity?.(force);
+  } catch {
+    pauseAccount();
+  }
+}
+
+function rememberRequest(id: string): boolean {
+  const now = Date.now();
+  for (const [k, ts] of recentRequests) {
+    if (now - ts > 600000) recentRequests.delete(k);
+  }
+  if (recentRequests.has(id)) return false;
+  recentRequests.set(id, now);
+  return true;
+}
+
+function cleanupUploads() {
+  const now = Date.now();
+  for (const [id, entry] of uploadedMedia) {
+    if (now - entry.createdAt > 600000) {
+      uploadedMedia.delete(id);
+      fs.rmSync(entry.dir, { recursive: true, force: true });
     }
   }
-  function reportStatus(phase: "connected" | "error", error: string) {
-    if (closed || (lastStatus?.phase === phase && lastStatus.error === error)) return;
-    api.status(phase, error);
-    lastStatus = { phase, error };
-  }
-  function store(file: string, value: unknown) {
-    const temp=file+".next",fd=fs.openSync(temp,"w",0o600);
-    try {fs.writeFileSync(fd,JSON.stringify(value));fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
-    fs.renameSync(temp,file);
-    const dir = fs.openSync(root, "r");
-    try {
-      fs.fsyncSync(dir);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
-    } finally {
-      fs.closeSync(dir);
+}
+
+function parseUploadFilename(disposition: string | null): string {
+  if (disposition) {
+    const match = /filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i.exec(disposition);
+    if (match) {
+      const candidate = path.basename(decodeURIComponent(match[1]).trim());
+      if (candidate && !["", ".", ".."].includes(candidate) && !/[\\/\x00-\x1f]/.test(candidate)) {
+        return candidate;
+      }
     }
   }
-  function read(file: string, error: string) {
-    const data = fs.readFileSync(file, "utf8");
-    try {return JSON.parse(data);} catch {throw Error(error);}
-  }
-  function save(next: Position) {store(cursorFile,{version:stateVersion,identity,position:next.position});}
-  async function poll() {
-    if(closed || paused || !source) return;
-    let delay=1000;
-    try {
-      verifyAccount();
-      let profileIssue = "";
-      try {
-        const defaults = profileDefaults(selfProfile.read());
-        const version = JSON.stringify(defaults);
-        if (version !== profileVersion) {
-          await api.updateDefaults(defaults);
-          profileVersion = version;
-        }
-      } catch (error) {
-        profileIssue = error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "LOCAL_SELF_PROFILE_UNAVAILABLE";
-      }
-      if (paused || closed) return;
-      const groups = groupRemarks.read();
-      if (groupRemarks.unavailable) profileIssue ||= "LOCAL_GROUP_REMARKS_UNAVAILABLE";
-      const { rows, presentations: current } = source.poll(cursor, groups);
-      const changed = current && current !== presented ? current
-        .filter(presentation => !publishedRooms.has(presentation))
-        .map(presentation => ({ presentation, signature: JSON.stringify(presentation) }))
-        .filter(({ presentation, signature }) => presentations.get(presentation.roomid) !== signature) : [];
-      const { admitted, senderRemarks, identities } = readRoomRemarks(local, [
-        ...rows.flatMap(({ message }) => message ? [message.roomid] : []),
-        ...changed.map(({ presentation }) => presentation.roomid),
-      ], rows.flatMap(({ message }) => message?.from && !message.self && message.sender_kind !== "room" ? [message.from] : []), groups);
-      for(const { presentation, signature } of changed) {
-        if(!admitted.has(presentation.roomid)) continue;
-        verifyAccount();
-        await api.updateRoom(presentation);
-        presentations.set(presentation.roomid,signature);
-        publishedRooms.add(presentation);
-      }
-      presented = current;
-      if (closed) return;
-      const messages = [];
-      for (const row of rows) {
-        const message = row.message;
-        if (!message || !admitted.has(message.roomid)) continue;
-        const historical = BigInt(row.cursor.position) <= baseline || !message.from || message.sender_kind === "room";
-        const remark = !message.self && message.sender_kind !== "room" ? senderRemarks.get(message.from) : undefined;
-        const identity = !historical && !message.self && message.sender_kind !== "room" ? identities.get(message.from) : undefined;
-        messages.push({
-          ...message,
-          ...(identity && { sender_identity: identity }),
-          ...(historical ? { historical: true } : {}),
-          ...(remark === undefined ? {} : { sender_remark: remark }),
-        });
-      }
-      if (rows.length) {
-        verifyAccount();
-        if (messages.length) await api.publish(messages);
-        const next = rows[rows.length - 1].cursor;
-        save(next);
-        cursor = next;
-        delay = 10;
-      }
-      if (!paused) reportStatus("connected", profileIssue);
-    } catch(error) {
-      if (paused) return;
-      reportStatus("error", error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : "LOCAL_DATABASE_READ_FAILED");
+  return "attachment.bin";
+}
+
+function recordMediaMeta(message: Record<string, unknown>) {
+  const roomid = typeof message.roomid === "string" ? message.roomid : "";
+  const msgtype = typeof message.msgtype === "string" ? message.msgtype : "";
+  if (!roomid || !msgtype) return;
+  const field = message[msgtype] as { media_id?: string } | undefined;
+  if (field && typeof field.media_id === "string" && field.media_id) {
+    mediaMeta.set(field.media_id, { roomid, msgtype });
+    if (mediaMeta.size > 4096) {
+      const first = mediaMeta.keys().next().value;
+      if (first) mediaMeta.delete(first);
     }
-    if(!closed && !paused) timer=setTimeout(()=>{polling=poll();},delay);
   }
-  return {
-    async open() {
-      const { profile, configuration } = await openAccount(api.configuration, api.native.userHome, api.native.initializer, api.userInitiated);
-      const active = profile.identity;
-      if (active) checkIdentity = identityGuard(active);
-      local = configuration;
-      identity = digest(local.accountId + "\0" + local.dataDir);
-      const sourceIdentity = "aicat-channel://wecom-local/" + identity;
-      selfProfile = new SelfProfileReader(local);
-      groupRemarks = new GroupRemarksReader(profile.conversationSnapshot);
-      if (typeof profile.imageCacheDirectory === "string" && path.isAbsolute(profile.imageCacheDirectory)) {
-        imageCacheDirectory = profile.imageCacheDirectory;
-        const caches = path.dirname(profile.imageCacheDirectory);
-        fileCacheDirectory = path.join(caches, "Files");
-        videoCacheDirectory = path.join(caches, "Videos");
-        voiceCacheDirectory = path.join(caches, "Voices");
-        emotionCacheDirectory = path.join(caches, "Emotions");
+}
+
+async function ensureConnected() {
+  if (local && source && !paused) {
+    verifyAccount();
+    return;
+  }
+  paused = false;
+  const saved = readSavedConfig();
+  const { profile, configuration } = await openAccount(saved, userHome, initializerPath, true);
+  const active = profile.identity;
+  checkIdentity = active ? identityGuard(active) : undefined;
+  local = configuration;
+  saveConfig(configuration);
+  selfProfile = new SelfProfileReader(local);
+  groupRemarks = new GroupRemarksReader(profile.conversationSnapshot);
+  if (typeof profile.imageCacheDirectory === "string" && path.isAbsolute(profile.imageCacheDirectory)) {
+    imageCacheDirectory = profile.imageCacheDirectory;
+    const caches = path.dirname(profile.imageCacheDirectory);
+    fileCacheDirectory = path.join(caches, "Files");
+    videoCacheDirectory = path.join(caches, "Videos");
+    voiceCacheDirectory = path.join(caches, "Voices");
+    emotionCacheDirectory = path.join(caches, "Emotions");
+  }
+  if (typeof profile.fileCacheDirectory === "string" && path.isAbsolute(profile.fileCacheDirectory))
+    fileCacheDirectory = profile.fileCacheDirectory;
+  if (typeof profile.videoCacheDirectory === "string" && path.isAbsolute(profile.videoCacheDirectory))
+    videoCacheDirectory = profile.videoCacheDirectory;
+  if (typeof profile.emotionCacheDirectory === "string" && path.isAbsolute(profile.emotionCacheDirectory))
+    emotionCacheDirectory = profile.emotionCacheDirectory;
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  source?.close();
+  source = new Source(local);
+  sender?.close();
+  sender = new Sender(
+    (roomid) => source?.conversationName(roomid, groupRemarks?.read() ?? new Map()) ?? "",
+    sendScriptPath,
+    verifyAccount,
+    pauseAccount,
+    active && { profiles: active.profiles, selection: active.selection },
+  );
+  verifyAccount();
+}
+
+function checkAccountHeader(request: Request) {
+  if (!local || !source) throw Error("LOCAL_DATABASE_NOT_CONNECTED");
+  const expected = decodeURIComponent(request.headers.get("X-Aicat-Account") ?? "");
+  if (expected && expected !== local.accountId) throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
+  verifyAccount();
+}
+
+async function pollOnce(rawCursor: string) {
+  if (!local || !source || !groupRemarks) throw Error("LOCAL_DATABASE_NOT_CONNECTED");
+  verifyAccount();
+  const groups = groupRemarks.read();
+  const position = rawCursor ? (validPosition(rawCursor) ? rawCursor : (() => { throw Error("INVALID_CURSOR"); })()) : source.latestCursor().position;
+  const { rows } = source.poll({ position }, groups);
+  if (!rows.length) {
+    return { cursor: position, messages: [] as Record<string, unknown>[] };
+  }
+  const { admitted, senderRemarks, identities } = readRoomRemarks(
+    local,
+    rows.flatMap(({ message }) => (message ? [message.roomid] : [])),
+    rows.flatMap(({ message }) => (message?.from && !message.self && message.sender_kind !== "room" ? [message.from] : [])),
+    groups,
+  );
+  const messages: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    const message = row.message;
+    if (!message || !admitted.has(message.roomid)) continue;
+    const remark = !message.self && message.sender_kind !== "room" ? senderRemarks.get(message.from) : undefined;
+    const identity = !message.self && message.sender_kind !== "room" ? identities.get(message.from) : undefined;
+    const out: Record<string, unknown> = {
+      ...message,
+      ...(identity && { sender_identity: identity }),
+      ...(remark === undefined ? {} : { sender_remark: remark }),
+    };
+    recordMediaMeta(out);
+    messages.push(out);
+  }
+  const next = rows[rows.length - 1].cursor.position;
+  return { cursor: next, messages };
+}
+
+async function handleSend(request: Request) {
+  if (!sender || !source || !local) return fail("LOCAL_SEND_NOT_READY", 503);
+  checkAccountHeader(request);
+  const body = (await request.json()) as {
+    request_id?: string;
+    roomid?: string;
+    msgtype?: string;
+    text?: { content?: string };
+    file?: { media_id?: string };
+    image?: { media_id?: string };
+  };
+  if (!body || typeof body.roomid !== "string" || !body.roomid || typeof body.request_id !== "string" || !body.request_id) {
+    return fail("INVALID_REQUEST", 400);
+  }
+  if (isSystemRoom(body.roomid)) return fail("LOCAL_SEND_TARGET_UNSUPPORTED", 400);
+  if (!rememberRequest(body.request_id)) return json({});
+
+  sending = true;
+  try {
+    if (body.msgtype === "text") {
+      const res = await sender.send(body);
+      return json({ msgid: (res as { messageId?: string })?.messageId });
+    }
+    if (body.msgtype === "file" || body.msgtype === "image") {
+      const mediaID = body.msgtype === "file" ? body.file?.media_id : body.image?.media_id;
+      const uploaded = typeof mediaID === "string" ? uploadedMedia.get(mediaID) : undefined;
+      if (!uploaded || !fs.existsSync(uploaded.file)) {
+        recentRequests.delete(body.request_id);
+        return fail("MEDIA_UNAVAILABLE", 400);
       }
-      if (typeof profile.fileCacheDirectory === "string" && path.isAbsolute(profile.fileCacheDirectory))
-        fileCacheDirectory = profile.fileCacheDirectory;
-      if (typeof profile.videoCacheDirectory === "string" && path.isAbsolute(profile.videoCacheDirectory))
-        videoCacheDirectory = profile.videoCacheDirectory;
-      if (typeof profile.emotionCacheDirectory === "string" && path.isAbsolute(profile.emotionCacheDirectory))
-        emotionCacheDirectory = profile.emotionCacheDirectory;
-      fs.mkdirSync(root,{recursive:true,mode:0o700});
-      source=new Source(local);
-      sender = new Sender(
-        (roomid) => source?.conversationName(roomid, groupRemarks.read()) ?? "",
-        api.native.sendScript, verifyAccount, pauseAccount,
-        active && { profiles: active.profiles, selection: active.selection },
-      );
-      const latest=source.latestCursor();
-      cursorFile=path.join(root,"cursor-"+identity+".json");
-      const baselineFile=path.join(root,"automation-"+digest(sourceIdentity)+".json");
-      const saved = fs.existsSync(cursorFile) ? read(cursorFile, "INVALID_SAVED_CURSOR") : undefined;
-      const legacy = saved?.version === 1;
-      if (saved !== undefined && (saved?.identity !== identity || !validPosition(saved.position) ||
-          (!legacy && saved.version !== stateVersion)))
-        throw Error("INVALID_SAVED_CURSOR");
-      const automation = fs.existsSync(baselineFile) ? read(baselineFile, "INVALID_AUTOMATION_BASELINE") : undefined;
-      if (automation !== undefined && (!validPosition(automation?.position) ||
-          (automation.version !== stateVersion && !(legacy && automation.version === undefined))))
-        throw Error("INVALID_AUTOMATION_BASELINE");
-      cursor = saved ? {position: saved.position} : latest;
-      if (legacy && !source.matchesLegacyCursor(saved.position, saved.anchor)) {
-        if (!api.userInitiated || saved.position === "0" || typeof saved.anchor !== "string" ||
-            !/^[0-9a-f]{64}$/.test(saved.anchor)) throw Error("INVALID_SAVED_CURSOR");
-        const backup = cursorFile + ".v1";
-        if (!fs.existsSync(backup)) store(backup, {cursor: saved, automation});
-        cursor = latest;
-      }
-      verifyAccount();
-      const start = legacy || !automation ? latest.position : automation.position;
-      if (legacy || !automation) store(baselineFile, {version: stateVersion, position: start});
-      if (legacy || !saved) save(cursor);
-      baseline = BigInt(start);
-      timer=setTimeout(()=>{polling=poll();},0);
-      return {values: local};
-    },
-    async send(req: unknown) {
-      if(closed || sending || !sender || !source) throw Error("LOCAL_SEND_NOT_READY");
-      verifyAccount();
-      sending=true;
-      try {
-        const roomid = (req as { roomid?: string } | null)?.roomid;
-        if (typeof roomid === "string" && isSystemRoom(roomid)) {
-          throw Error("LOCAL_SEND_TARGET_UNSUPPORTED");
-        }
-        return await sender.send(req);
-      } finally {sending=false;}
-    },
-    async getMedia({ roomid, msgtype, media_id, directory }: { roomid?: string; msgtype?: string; media_id: string; directory: string }) {
-      if (closed || paused) return null;
-      verifyAccount();
-      if (!["image", "voice", "file", "video", "emotion"].includes(msgtype ?? "")) return null;
-      const isFile = msgtype === "file" || msgtype === "video" || msgtype === "voice";
-      const isEmotion = msgtype === "emotion";
-      const cache = msgtype === "voice" ? voiceCacheDirectory : msgtype === "file"
+      const res = await sender.send({ ...body, msgtype: "file", file: { path: uploaded.file } });
+      uploadedMedia.delete(mediaID!);
+      fs.rmSync(uploaded.dir, { recursive: true, force: true });
+      return json({ msgid: (res as { messageId?: string })?.messageId });
+    }
+    recentRequests.delete(body.request_id);
+    return fail("INVALID_REQUEST", 400);
+  } catch (e) {
+    recentRequests.delete(body.request_id);
+    throw e;
+  } finally {
+    sending = false;
+  }
+}
+
+async function handleGetMedia(mediaID: string, signal: AbortSignal) {
+  if (!local || !groupRemarks) return fail("LOCAL_DATABASE_NOT_CONNECTED", 503);
+  verifyAccount();
+  const meta = mediaMeta.get(mediaID);
+  const msgtype = meta?.msgtype || "image";
+  const roomid = meta?.roomid || "";
+  const isFile = msgtype === "file" || msgtype === "video" || msgtype === "voice";
+  const isEmotion = msgtype === "emotion";
+  const cache =
+    msgtype === "voice"
+      ? voiceCacheDirectory
+      : msgtype === "file"
         ? fileCacheDirectory
         : msgtype === "video"
           ? videoCacheDirectory
           : isEmotion
             ? emotionCacheDirectory
             : imageCacheDirectory;
-      const allowed = () => !roomid || !isGroupRoom(roomid) || groupRemarks.read().has(roomid);
-      if (closed || !cache || !allowed()) return null;
-      const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
-      const waitFor = isFile ? waitForFile : isEmotion ? waitForEmotion : waitForImage;
-      const cached = await stage(cache, media_id, directory);
-      verifyAccount();
-      if (cached || !roomid) return cached;
-      const key = (msgtype || "image") + "\0" + roomid + "\0" + media_id;
+  const allowed = () => !roomid || !isGroupRoom(roomid) || groupRemarks!.read().has(roomid);
+  if (!cache || !allowed()) return fail("MEDIA_UNAVAILABLE", 404);
+
+  const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
+  const waitFor = isFile ? waitForFile : isEmotion ? waitForEmotion : waitForImage;
+  const tmp = fs.mkdtempSync(path.join(stateDir, "media-"));
+  try {
+    let staged = await stage(cache, mediaID, tmp);
+    verifyAccount();
+    if (!staged && roomid) {
+      const key = msgtype + "\0" + roomid + "\0" + mediaID;
       let lookup = mediaLookups.get(key);
       if (!lookup) {
         const ready = (async () => {
           if (!sending) await sender?.openConversation(roomid)?.catch(() => {});
-          if (closed || paused) return false;
-          return waitFor(cache, media_id, api.signal);
+          if (paused) return false;
+          return waitFor(cache, mediaID, signal);
         })();
         lookup = { ready, callers: 0 };
         mediaLookups.set(key, lookup);
       }
       lookup.callers++;
       try {
-        if (!(await lookup.ready) || closed || paused || !allowed()) return null;
-        verifyAccount();
-        const result = await stage(cache, media_id, directory);
-        verifyAccount();
-        return result;
+        if ((await lookup.ready) && !paused && allowed()) {
+          verifyAccount();
+          staged = await stage(cache, mediaID, tmp);
+          verifyAccount();
+        }
       } finally {
         lookup.callers--;
         if (lookup.callers === 0) mediaLookups.delete(key);
       }
-    },
-    async close() {
-      closed=true;if(timer)clearTimeout(timer);sender?.close();
-      await polling.catch(()=>{});source?.close();source=undefined;
-    },
-  };
+    }
+    if (!staged) return fail("MEDIA_UNAVAILABLE", 404);
+    const full = path.join(tmp, staged.path);
+    const data = fs.readFileSync(full);
+    return new Response(data, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="${path.basename(staged.path)}"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
+
+async function api(request: Request, url: URL) {
+  if (expectedAuth) {
+    const auth = Buffer.from(request.headers.get("authorization") ?? "");
+    if (auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) {
+      return fail("SERVICE_UNAUTHORIZED", 401);
+    }
+  }
+  const route = url.pathname.slice(4);
+
+  if (request.method === "POST" && route === "connect") {
+    await ensureConnected();
+    let name = "";
+    let avatar = "";
+    try {
+      const p = selfProfile?.read();
+      if (p) {
+        name = p.name;
+        avatar = p.avatar;
+      }
+    } catch {}
+    return json({
+      id: "wecom-local",
+      name: "企业微信客户端",
+      capabilities: ["rooms", "send", "media"],
+      me: { id: local!.accountId, ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) },
+    });
+  }
+
+  if (request.method === "GET" && route === "messages") {
+    checkAccountHeader(request);
+    const cursor = url.searchParams.get("cursor") ?? "";
+    const deadline = Date.now() + longPollMs;
+    while (true) {
+      const result = await pollOnce(cursor);
+      if (result.messages.length > 0 || result.cursor !== cursor || Date.now() >= deadline) {
+        return json(result);
+      }
+      if (request.signal.aborted) return json(result);
+      await sleep(500, undefined, { signal: request.signal }).catch(() => {});
+      if (request.signal.aborted) return json(result);
+    }
+  }
+
+  if (request.method === "GET" && route === "room") {
+    checkAccountHeader(request);
+    const roomid = url.searchParams.get("roomid") ?? "";
+    if (!roomid || !source || !groupRemarks) return fail("INVALID_REQUEST", 400);
+    const { presentations } = source.poll({ position: source.latestCursor().position }, groupRemarks.read());
+    const found = presentations?.find((p) => p.roomid === roomid);
+    if (!found) return fail("ROOM_NOT_FOUND", 404);
+    const members = Object.entries(found.members ?? {}).map(([id, m]) => ({
+      id,
+      name: m.name,
+      ...(m.avatar ? { avatar: m.avatar } : {}),
+    }));
+    return json({
+      id: found.roomid,
+      type: found.kind || (isGroupRoom(found.roomid) ? "group" : "direct"),
+      name: found.name,
+      ...(found.avatar ? { avatar: found.avatar } : {}),
+      members,
+    });
+  }
+
+  if (request.method === "POST" && route === "media") {
+    checkAccountHeader(request);
+    cleanupUploads();
+    const data = new Uint8Array(await request.arrayBuffer());
+    if (data.byteLength === 0 || data.byteLength > maxFile) return fail("INVALID_REQUEST", 400);
+    const filename = parseUploadFilename(request.headers.get("content-disposition"));
+    const mediaID = "up_" + randomBytes(12).toString("hex");
+    const dir = path.join(uploadsDir, mediaID);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, filename);
+    await Bun.write(target, data);
+    uploadedMedia.set(mediaID, { file: target, dir, createdAt: Date.now() });
+    return json({ media_id: mediaID });
+  }
+
+  if (request.method === "GET" && route === "media") {
+    checkAccountHeader(request);
+    const mediaID = url.searchParams.get("media_id") ?? "";
+    if (!mediaID) return fail("INVALID_REQUEST", 400);
+    return handleGetMedia(mediaID, request.signal);
+  }
+
+  if (request.method === "POST" && route === "messages") {
+    if (pendingSends >= 16) return fail("SEND_BUSY", 429);
+    pendingSends++;
+    const run = sendQueue.then(() => handleSend(request));
+    const release = () => {
+      pendingSends--;
+    };
+    sendQueue = run.then(release, release);
+    return run;
+  }
+
+  return fail("NOT_FOUND", 404);
+}
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  idleTimeout: 120,
+  maxRequestBodySize: maxFile + 65536,
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith("/v1/")) return fail("NOT_FOUND", 404);
+    try {
+      return await api(request, url);
+    } catch (e) {
+      const code = e instanceof Error ? e.message : "";
+      if (code === "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED") return fail(code, 409);
+      if (code === "LOCAL_PROFILE_ENOENT" || code === "DATABASE_NOT_FOUND") return fail(code, 503);
+      if (e instanceof SyntaxError || code === "INVALID_REQUEST" || code === "INVALID_CURSOR") return fail(code || "INVALID_REQUEST", 400);
+      return fail(code || "LOCAL_DATABASE_READ_FAILED", 500);
+    }
+  },
+});
+
+if (portFile) {
+  const temp = portFile + ".next";
+  fs.writeFileSync(temp, `http://127.0.0.1:${server.port}\n`, { mode: 0o600 });
+  fs.renameSync(temp, portFile);
+}
+
+function shutdown() {
+  void server.stop(true);
+  sender?.close();
+  source?.close();
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
