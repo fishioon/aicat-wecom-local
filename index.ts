@@ -220,16 +220,16 @@ export function createChannel(api: API) {
       timer=setTimeout(()=>{polling=poll();},0);
       return {values: local};
     },
-    async send(event: unknown) {
+    async send(req: unknown) {
       if(closed || sending || !sender || !source) throw Error("LOCAL_SEND_NOT_READY");
       verifyAccount();
       sending=true;
       try {
-        const data = (event as { data?: { roomid?: string } } | null)?.data;
-        if (typeof data?.roomid === "string" && isSystemRoom(data.roomid)) {
+        const roomid = (req as { roomid?: string } | null)?.roomid;
+        if (typeof roomid === "string" && isSystemRoom(roomid)) {
           throw Error("LOCAL_SEND_TARGET_UNSUPPORTED");
         }
-        return await sender.send(event);
+        return await sender.send(req);
       } finally {sending=false;}
     },
     async getMedia({ roomid, msgtype, media_id, directory }: { roomid?: string; msgtype?: string; media_id: string; directory: string }) {

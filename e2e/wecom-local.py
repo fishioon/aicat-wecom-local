@@ -197,8 +197,15 @@ def mcp_call(home, port, name, arguments, token=None):
     headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
     if token is not False:
         headers['Authorization']='Bearer '+(token or (home/'mcp-token').read_text().strip())
-    request=urllib.request.Request('http://127.0.0.1:'+str(port)+'/mcp',body,headers)
+    url = 'http://127.0.0.1:'+str(port)+'/mcp'
+    init = json.dumps({'jsonrpc':'2.0','id':'init','method':'initialize','params':{
+        'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'wecom-local-e2e','version':'1'}
+    }}).encode()
     try:
+        with urllib.request.urlopen(urllib.request.Request(url, init, headers), timeout=15) as response:
+            assert 'result' in json.load(response)
+            headers['Mcp-Session-Id'] = response.headers['Mcp-Session-Id']
+        request = urllib.request.Request(url, body, headers)
         with urllib.request.urlopen(request,timeout=125) as response:
             value=json.load(response)
     except urllib.error.HTTPError as error:
@@ -748,7 +755,10 @@ def main():
               and (room_dir(other_room) / ext_file_result['path']).read_bytes() == ext_file_bytes)
         check('BOT installation, credentials, sends and Agent tasks remain untouched', not (home / 'extensions/wecom').exists() and not (home / 'credentials/wecom.json').exists() and not list((home / 'rooms').glob('*/tasks/*')) and not (home / 'messages/receipts').exists())
         check('Base64 input stays in private credential storage and out of YAML, logs and Room messages', (key_file.stat().st_mode & 0o777) == 0o600 and all(BASE64_KEY not in p.read_text() for p in [home/'aicat.yaml', *root.glob('serve-*.log'), *home.glob('rooms/*/context/messages.log')]))
-        check('plaintext database stays outside app Home and Room logs are private', not list(home.rglob('*.db')) and all((p.stat().st_mode & 0o777) == 0o600 for p in home.glob('rooms/*/context/messages.log')))
+        catalog = home / 'rooms.db'
+        check('only the private Room catalog and no WeCom databases remain in app Home',
+              list(home.rglob('*.db')) == [catalog] and (catalog.stat().st_mode & 0o777) == 0o600)
+        check('Room logs are private', all((p.stat().st_mode & 0o777) == 0o600 for p in home.glob('rooms/*/context/messages.log')))
         stop()
         report['fixtureMessages'] = db.execute('SELECT COUNT(*) FROM message_table').fetchone()[0]
         report['passed'] = True

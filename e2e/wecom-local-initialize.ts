@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { activeIdentity } from "../client-profile";
+import { activeIdentity, clientVersion } from "../client-profile";
 import { windowsAccount } from "../windows-client";
 import {
   initialize,
@@ -28,7 +28,7 @@ export async function run(fixture: string, root: string) {
     gid: 9007199254741999n,
     corpid: 9007199254742001n,
     device: Buffer.from("00000000-0000-0000-0000-000000000000"),
-    version: Buffer.from("5.0.13.95049"),
+    version: clientVersion("5.0.16.95149"),
     sk2: Buffer.alloc(16, 3),
     hkey: Buffer.alloc(16, 5),
     ticket: Buffer.from("synthetic-ticket"),
@@ -99,6 +99,8 @@ export async function run(fixture: string, root: string) {
       );
       return;
     }
+    if (mode === "incompatible-client") throw Error("CONFIG_CONSTANT_NOT_FOUND");
+    if (mode === "invalid-version") clientVersion("unknown");
     const result = await initialize(context, async (packet, header) => {
       appendFileSync(join(root, "initialization-calls"), "3029\n", {
         mode: 0o600,

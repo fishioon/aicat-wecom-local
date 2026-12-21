@@ -42,32 +42,28 @@ export class Sender {
     return done;
   }
 
-  async send(event: any) {
+  async send(req: any) {
     if (this.closed) throw Error("LOCAL_SENDER_CLOSED");
-    const data = event?.data;
-    if (
-      event?.type !== "org.aicat.message.send.requested.v1" ||
-      typeof data?.roomid !== "string" || !data.roomid
-    )
+    if (typeof req?.roomid !== "string" || !req.roomid)
       throw Error("INVALID_SEND_REQUEST");
     let payloads: Payload[];
-    if (data.msgtype === "text" && typeof data.text?.content === "string" && data.text.content.trim()) {
-      payloads = segments(data.text.content, 4000).map((text) => ({ text }));
-    } else if (data.msgtype === "file" && typeof data.file?.path === "string" && path.isAbsolute(data.file.path)) {
-      payloads = [{ filePath: data.file.path }];
+    if (req.msgtype === "text" && typeof req.text?.content === "string" && req.text.content.trim()) {
+      payloads = segments(req.text.content, 4000).map((text) => ({ text }));
+    } else if (req.msgtype === "file" && typeof req.file?.path === "string" && path.isAbsolute(req.file.path)) {
+      payloads = [{ filePath: req.file.path }];
     } else {
       throw Error("INVALID_SEND_REQUEST");
     }
     await this.opening?.done.catch(() => {});
     for (const payload of payloads) {
       this.verify();
-      const target = this.resolve(data.roomid);
+      const target = this.resolve(req.roomid);
       if (!target || /[\r\n\0]/.test(target)) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
       await this.run(target, payload);
     }
     if (this.closed) throw Error("LOCAL_SENDER_CLOSED");
     return {
-      chatId: data.roomid,
+      chatId: req.roomid,
       channel: "wecom-local",
       confirmation: "client_script",
     };

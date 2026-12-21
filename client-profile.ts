@@ -3,6 +3,11 @@ import {homedir} from "node:os";
 import {join} from "node:path";
 import {MAX, fail, parse, integer, bytes} from "./key-protocol";
 const json = (data: Buffer) => JSON.parse(data.toString("utf8"));
+export function clientVersion(value: unknown): Buffer {
+  if (typeof value !== "string" || value.length > 64 || !/^[0-9]+(?:[.][0-9]+)+$/.test(value))
+    fail("VID_CLIENT_VERSION_CHANGED");
+  return Buffer.from(value);
+}
 function fileState(path: string) {
   const s = statSync(path, { bigint: true });
   return { size: s.size, stamp: [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":") };

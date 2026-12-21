@@ -139,7 +139,10 @@ async function main() {
     await checkSimplePage();
     assert.equal(await page.locator('[id*="agent-enabled"],[id*="agent-binary"]').count(),0);
     report.checks.push("client installs a real NPM bundle; the extension opens without account fields, a save button or Codex configuration");
+    const incompatible = "企业微信版本不适配，请升级到最新的企业微信。";
     const failures = {
+      "incompatible-client": incompatible,
+      "invalid-version": incompatible,
       "missing-company": "企业微信缺少企业信息，请确认已进入目标企业后重新启用。",
       "wrong-company": "企业微信本地配置与当前企业不一致，请确认企业后重新启用。",
       "wrong-gid": "企业微信用户与当前登录账号不一致，请确认账号后重新启用。",
@@ -178,6 +181,8 @@ async function main() {
         await wait(() => enableRequests === attempts + 1);
         const failure = detail.locator("#extension-enable-error");
         await wait(async () => (await failure.innerText({timeout: 500})).trim() === failures[mode]);
+        if (mode === "incompatible-client")
+          await page.screenshot({path:path.join(root,"incompatible-client.png")});
         assert.equal(calls() - before, mode === "transport-failure" ? 1 : 0);
       } else {
         await assert.rejects(rpc("SetExtensionEnabled",["wecom-local",true]));
@@ -186,6 +191,7 @@ async function main() {
       assert(!fs.existsSync(path.join(home,"credentials/wecom-local.json")));
       await pause(150);assert(calls()-before<=1);
     }
+    report.checks.push("client compatibility failures share one update hint, distinct from login, permission and network errors");
     report.checks.push("failed profile, server binding or encrypted DB verification keeps extension disabled, leaves no credentials and never automatically repeats the query");
     fs.writeFileSync(modeFile,"compressed");
     const identity=createHash("sha256").update(accountId+"\0"+path.join(fixture,"database")).digest("hex");

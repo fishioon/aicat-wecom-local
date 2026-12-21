@@ -1,7 +1,7 @@
-import {loadProfile, stable} from "./client-profile";
+import {clientVersion, loadProfile, stable} from "./client-profile";
 import {windowsContext} from "./windows-client";
 export {loadProfile};
-import { createDecipheriv, createHash, randomInt } from "node:crypto";
+import { createDecipheriv, randomInt } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
@@ -16,36 +16,83 @@ import {
   type KeyContext,
 } from "./key-protocol";
 
-const binaryHash =
-  "079eabdc95281c62b4daf7f431124dff53caf5d11ccbe1f8715b2b2f56a4daf2";
-export function configKey(binary: Buffer): Buffer {
-  if (createHash("sha256").update(binary).digest("hex") !== binaryHash)
-    fail("NATIVE_BINARY_CHANGED");
+const uuidPattern =
+  /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
+function isBase64Char(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    code === 0x2b ||
+    code === 0x2f
+  );
+}
+function scanMacho64(slice: Buffer, matches: Set<string>) {
+  if (slice.length < 32 || slice.readUInt32LE(0) !== 0xfeedfacf) return;
+  const decoded = Buffer.allocUnsafe(48);
   let position = 32;
-  const va = 0x10b6c63c9n;
-  for (let i = 0; i < binary.readUInt32LE(16); i++) {
-    const command = binary.readUInt32LE(position),
-      length = binary.readUInt32LE(position + 4);
-    if (length < 8 || position + length > binary.length) fail("MACHO_FORMAT");
+  for (let i = 0; i < slice.readUInt32LE(16); i++) {
+    if (position + 8 > slice.length) fail("MACHO_FORMAT");
+    const command = slice.readUInt32LE(position),
+      length = slice.readUInt32LE(position + 4);
+    if (length < 8 || position + length > slice.length) fail("MACHO_FORMAT");
     if (command === 25) {
-      for (let j = 0; j < binary.readUInt32LE(position + 64); j++) {
-        const section = position + 72 + 80 * j;
-        const start = binary.readBigUInt64LE(section + 32),
-          size = binary.readBigUInt64LE(section + 40);
-        if (start <= va && va < start + size) {
-          const offset = binary.readUInt32LE(section + 48) + Number(va - start);
-          if (offset + 49 > binary.length) fail("MACHO_FORMAT");
-          return Buffer.from(
-            binary
-              .subarray(offset, offset + 32)
-              .map((value, index) => ((value ^ 128) - index) & 255),
-          );
+      const segname = slice
+        .toString("latin1", position + 8, position + 24)
+        .replace(/\0.*$/, "");
+      if (segname === "__TEXT") {
+        const count = slice.readUInt32LE(position + 64);
+        for (let j = 0; j < count; j++) {
+          const section = position + 72 + 80 * j;
+          if (section + 80 > position + length) fail("MACHO_FORMAT");
+          const sectname = slice
+            .toString("latin1", section, section + 16)
+            .replace(/\0.*$/, "");
+          if (sectname !== "__const") continue;
+          const size = Number(slice.readBigUInt64LE(section + 40)),
+            offset = slice.readUInt32LE(section + 48);
+          if (offset + size > slice.length) fail("MACHO_FORMAT");
+          const end = offset + size - 49;
+          for (let p = offset; p <= end; p++) {
+            if (slice[p + 48] !== 0xb0) continue;
+            let ok = true;
+            for (let k = 0; k < 48; k++) {
+              const value = ((slice[p + k] ^ 128) - k) & 255;
+              if (!isBase64Char(value)) {
+                ok = false;
+                break;
+              }
+              decoded[k] = value;
+            }
+            if (!ok) continue;
+            const text = decoded.toString("latin1");
+            if (uuidPattern.test(Buffer.from(text, "base64").toString("latin1")))
+              matches.add(text.slice(0, 32));
+          }
         }
       }
     }
     position += length;
   }
-  return fail("CONFIG_CONSTANT_NOT_FOUND");
+}
+export function configKey(binary: Buffer): Buffer {
+  if (binary.length < 32) fail("MACHO_FORMAT");
+  const matches = new Set<string>();
+  if (binary.readUInt32BE(0) === 0xcafebabe) {
+    const count = binary.readUInt32BE(4);
+    if (8 + count * 20 > binary.length) fail("MACHO_FORMAT");
+    for (let i = 0; i < count; i++) {
+      const entry = 8 + i * 20;
+      const offset = binary.readUInt32BE(entry + 8),
+        size = binary.readUInt32BE(entry + 12);
+      if (offset + size > binary.length) fail("MACHO_FORMAT");
+      scanMacho64(binary.subarray(offset, offset + size), matches);
+    }
+  } else {
+    scanMacho64(binary, matches);
+  }
+  if (matches.size !== 1) return fail("CONFIG_CONSTANT_NOT_FOUND");
+  return Buffer.from([...matches][0], "latin1");
 }
 function json(data: Buffer): any {
   return JSON.parse(data.toString("utf8"));
@@ -115,14 +162,9 @@ export function loadContext(
         { maxBuffer: MAX },
       ),
     );
-    const version = Buffer.from(
-      info.CFBundleShortVersionString + "." + info.CFBundleVersion,
+    const version = clientVersion(
+      `${info.CFBundleShortVersionString}.${info.CFBundleVersion}`,
     );
-    if (
-      version.toString() !== "5.0.13.95049" ||
-      typeof info.IsGovVersion !== "boolean"
-    )
-      fail("VID_CLIENT_VERSION_CHANGED");
     if (
       json(stable(join(profiles, "setting.json"))).CurrentProfile !== selection
     )
@@ -150,7 +192,7 @@ export function loadContext(
           : global.kPreferedLanguageKey === "zh-HK"
             ? 2
             : 0,
-      gov: Number(info.IsGovVersion),
+      gov: info.IsGovVersion === true ? 1 : 0,
     };
   } finally {
     key.fill(0);
