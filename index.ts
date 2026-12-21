@@ -19,6 +19,8 @@ const userHome = process.env.AICAT_USER_HOME || os.homedir();
 const initializerPath = process.env.AICAT_NATIVE_INITIALIZER;
 const sendScriptPath = process.env.AICAT_NATIVE_SEND_SCRIPT;
 const expectedAuth = token ? Buffer.from("Bearer " + token) : null;
+const FIXED_USERNAME = "local";
+const sessions = new Map<string, { token: Buffer; account: string }>();
 const maxFile = 32 * 1024 * 1024;
 const longPollMs = 30000;
 
@@ -176,10 +178,20 @@ async function ensureConnected() {
   verifyAccount();
 }
 
-function checkAccountHeader(request: Request) {
+function checkSessionAuth(request: Request) {
   if (!local || !source) throw Error("LOCAL_DATABASE_NOT_CONNECTED");
-  const expected = decodeURIComponent(request.headers.get("X-Aicat-Account") ?? "");
-  if (expected && expected !== local.accountId) throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
+  const auth = request.headers.get("authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) throw Error("SERVICE_UNAUTHORIZED");
+  const raw = Buffer.from(auth.slice(7));
+  let boundAccount: string | null = null;
+  for (const sess of sessions.values()) {
+    if (raw.length === sess.token.length && timingSafeEqual(raw, sess.token)) {
+      boundAccount = sess.account;
+      break;
+    }
+  }
+  if (!boundAccount) throw Error("SERVICE_UNAUTHORIZED");
+  if (boundAccount !== local.accountId) throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
   verifyAccount();
 }
 
@@ -218,7 +230,7 @@ async function pollOnce(rawCursor: string) {
 
 async function handleSend(request: Request) {
   if (!sender || !source || !local) return fail("LOCAL_SEND_NOT_READY", 503);
-  checkAccountHeader(request);
+  checkSessionAuth(request);
   const body = (await request.json()) as {
     request_id?: string;
     roomid?: string;
@@ -328,15 +340,18 @@ async function handleGetMedia(mediaID: string, signal: AbortSignal) {
 }
 
 async function api(request: Request, url: URL) {
-  if (expectedAuth) {
-    const auth = Buffer.from(request.headers.get("authorization") ?? "");
-    if (auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) {
-      return fail("SERVICE_UNAUTHORIZED", 401);
-    }
-  }
   const route = url.pathname.slice(4);
 
   if (request.method === "POST" && route === "connect") {
+    if (expectedAuth) {
+      const auth = Buffer.from(request.headers.get("authorization") ?? "");
+      if (auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) {
+        return fail("SERVICE_UNAUTHORIZED", 401);
+      }
+    }
+    const body = (await request.json().catch(() => ({}))) as { username?: string };
+    const username = typeof body.username === "string" ? body.username.trim() : "";
+    if (username !== FIXED_USERNAME) return fail("INVALID_REQUEST", 400);
     await ensureConnected();
     let name = "";
     let avatar = "";
@@ -347,16 +362,20 @@ async function api(request: Request, url: URL) {
         avatar = p.avatar;
       }
     } catch {}
+    const sessionToken = randomBytes(24).toString("hex");
+    sessions.set(FIXED_USERNAME, { token: Buffer.from(sessionToken), account: local!.accountId });
     return json({
-      id: "wecom-local",
+      channel_id: "wecom-local",
+      username: FIXED_USERNAME,
       name: "企业微信客户端",
+      token: sessionToken,
       capabilities: ["rooms", "send", "media"],
       me: { id: local!.accountId, ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) },
     });
   }
 
   if (request.method === "GET" && route === "messages") {
-    checkAccountHeader(request);
+    checkSessionAuth(request);
     const cursor = url.searchParams.get("cursor") ?? "";
     const deadline = Date.now() + longPollMs;
     while (true) {
@@ -371,7 +390,7 @@ async function api(request: Request, url: URL) {
   }
 
   if (request.method === "GET" && route === "room") {
-    checkAccountHeader(request);
+    checkSessionAuth(request);
     const roomid = url.searchParams.get("roomid") ?? "";
     if (!roomid || !source || !groupRemarks) return fail("INVALID_REQUEST", 400);
     const { presentations } = source.poll({ position: source.latestCursor().position }, groupRemarks.read());
@@ -392,7 +411,7 @@ async function api(request: Request, url: URL) {
   }
 
   if (request.method === "POST" && route === "media") {
-    checkAccountHeader(request);
+    checkSessionAuth(request);
     cleanupUploads();
     const data = new Uint8Array(await request.arrayBuffer());
     if (data.byteLength === 0 || data.byteLength > maxFile) return fail("INVALID_REQUEST", 400);
@@ -407,7 +426,7 @@ async function api(request: Request, url: URL) {
   }
 
   if (request.method === "GET" && route === "media") {
-    checkAccountHeader(request);
+    checkSessionAuth(request);
     const mediaID = url.searchParams.get("media_id") ?? "";
     if (!mediaID) return fail("INVALID_REQUEST", 400);
     return handleGetMedia(mediaID, request.signal);
@@ -439,6 +458,7 @@ const server = Bun.serve({
       return await api(request, url);
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
+      if (code === "SERVICE_UNAUTHORIZED") return fail(code, 401);
       if (code === "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED") return fail(code, 409);
       if (code === "LOCAL_PROFILE_ENOENT" || code === "DATABASE_NOT_FOUND") return fail(code, 503);
       if (e instanceof SyntaxError || code === "INVALID_REQUEST" || code === "INVALID_CURSOR") return fail(code || "INVALID_REQUEST", 400);
