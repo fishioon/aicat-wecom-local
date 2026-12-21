@@ -11,7 +11,6 @@ function classify(type: number): string {
   if ([15, 16, 102].includes(type)) return "file";
   if ([23, 103].includes(type)) return "video";
   if (type === 40) return "voip";
-  if (type === 1073) return "meeting";
   if ([38, 501, 503, 1011].includes(type)) return "system";
   if ([1018, 1022, 1051, 1052].includes(type)) return "event";
   if ([13, 78, 539, 597].includes(type)) return "mixed";
@@ -416,15 +415,16 @@ function sharedCard(content: Buffer) {
     if (ids.length !== 1 || !/^export\/\S+$/.test(ids[0])) return;
     const feedDesc = description && isUtf8(description) ? description.toString().trim() : "";
     const cover = text(one(fields, 2));
-    return {
-      type: "sphfeed",
-      fields: {
-        sphfeed: { sph_name: author, feed_desc: feedDesc },
-        link: { title: feedDesc.split("\n", 1)[0].replace(/^\[视频号\]/, "").trim(),
-          description: feedDesc, link_url: raw, image_url: http(cover) ? cover : "" },
-      },
-      segments: undefined,
+    const link = {
+      title: feedDesc.split("\n", 1)[0].replace(/^\[视频号\]/, "").trim(),
+      description: feedDesc, link_url: raw, image_url: http(cover) ? cover : "",
     };
+    if (!author && !feedDesc) return { type: "link", fields: { link } };
+    const item = [
+      { msgtype: "sphfeed", sphfeed: { sph_name: author, feed_desc: feedDesc } },
+      { msgtype: "link", link },
+    ];
+    return { type: "mixed", fields: { mixed: { item } } };
   }
   const preview = one(fields, 7);
   const metadata = preview && protobuf(preview, 0x1fffffff);
@@ -551,14 +551,14 @@ export type MessageBody = {
   mediaKey?: string;
 };
 
-function unparsed(contentType: number, content: Buffer): MessageBody {
-  return { type: "unknown", fields: { info: { content_type: contentType, raw_content: content.toString("base64") } } };
+function unparsed(contentType: number): MessageBody {
+  return { type: "unknown", fields: { unknown: { msgtype: String(contentType) } } };
 }
 
 function nestedMessages(contentType: number, content: Buffer, context: ParseContext): MessageBody | undefined {
   if (![4, 123, 673].includes(contentType)) return;
   const fields = protobuf(content, maxWireFieldNumber);
-  if (!fields) return unparsed(contentType, content);
+  if (!fields) return unparsed(contentType);
   const items = [];
   for (const field of fields) {
     if (field.number !== 1) continue;
@@ -569,16 +569,16 @@ function nestedMessages(contentType: number, content: Buffer, context: ParseCont
     const msgtime = entry ? uintField(entry, 2) ?? 0 : 0;
     const body = subType !== undefined && payload
       ? messageBody(subType, payload, { millis: context.millis, depth: context.depth + 1 })
-      : unparsed(subType ?? -1, field.data ?? Buffer.alloc(0));
+      : unparsed(subType ?? -1);
     const data = body.type === "text" ? { content: body.text ?? "" }
-      : body.fields[body.type] ?? body.fields.info ?? {};
+      : body.fields[body.type] ?? {};
     items.push({
-      type: contentType === 4 ? "ChatRecord" + body.type[0].toUpperCase() + body.type.slice(1) : body.type,
-      ...(contentType === 4 && msgtime ? { msgtime } : {}),
-      content: JSON.stringify(data),
+      msgtype: body.type,
+      ...(contentType === 4 && msgtime ? { msgtime: msgtime * 1000 } : {}),
+      [body.type]: data,
     });
   }
-  if (!items.length) return unparsed(contentType, content);
+  if (!items.length) return unparsed(contentType);
   const type = contentType === 4 ? "chatrecord" : "mixed";
   return { type, fields: {
     [type]: { ...(type === "chatrecord" ? { title: stringField(fields, 2) } : {}), item: items },
@@ -606,11 +606,11 @@ function newsNotification(contentType: number, content: Buffer) {
       const description = card ? stringField(card, 3) : "";
       const url = card ? stringField(card, 5) || stringField(card, 6) : "";
       const pic = card ? stringField(card, 2) : "";
-      if (!card) return unparsed(contentType, content);
+      if (!card) return unparsed(contentType);
       items.push({ title, description, url: httpURL(url) ? url : "", picurl: httpURL(pic) ? pic : "" });
     }
     if (!items.length) return;
-    return { type: "news", fields: { info: { item: items } } };
+    return { type: "news", fields: { news: { item: items } } };
   }
   const raw = fields.find(field => field.number === 4 && field.data)?.data;
   const card = raw && protobuf(raw, maxWireFieldNumber);
@@ -621,7 +621,7 @@ function newsNotification(contentType: number, content: Buffer) {
   const pic = stringField(card, 3);
   return {
     type: "news",
-    fields: { info: { item: [{ title, description: stringField(card, 2), url, picurl: httpURL(pic) ? pic : "" }] } },
+    fields: { news: { item: [{ title, description: stringField(card, 2), url, picurl: httpURL(pic) ? pic : "" }] } },
   };
 }
 
@@ -632,11 +632,11 @@ function systemNotification(contentType: number, content: Buffer) {
   if (contentType === 565) {
     const title = stringField(fields, 4);
     if (!title) return;
-    return { type: "system", fields: { info: { title, filename: stringField(fields, 5), size_description: stringField(fields, 6) } } };
+    return { type: "system", fields: { system: { title, filename: stringField(fields, 5), size_description: stringField(fields, 6) } } };
   }
   if (contentType === 40) {
     const description = stringField(fields, 3);
-    if (description) return { type: "voip", fields: { info: { description } } };
+    if (description) return { type: "voip", fields: { voip: { description } } };
     return;
   }
   if (contentType === 573) {
@@ -680,7 +680,7 @@ function systemNotification(contentType: number, content: Buffer) {
     return {
       type: "system",
       fields: {
-        info: {
+        system: {
           title,
           ...(description ? { description } : {}),
           ...(items.length ? { item: items } : {}),
@@ -698,7 +698,7 @@ function systemNotification(contentType: number, content: Buffer) {
     return {
       type: "system",
       fields: {
-        info: {
+        system: {
           title,
           ...(description ? { description } : {}),
           ...(amount !== undefined ? { amount_fen: amount } : {}),
@@ -716,7 +716,7 @@ function systemNotification(contentType: number, content: Buffer) {
     return {
       type: "system",
       fields: {
-        info: {
+        system: {
           title,
           ...(description ? { description } : {}),
           ...(from ? { from } : {}),
@@ -729,26 +729,27 @@ function systemNotification(contentType: number, content: Buffer) {
     const title = stringField(fields, 1);
     const amount = uintField(fields, 4);
     if (!title || amount === undefined) return;
-    return { type: "system", fields: { info: { title, amount_fen: amount } } };
+    return { type: "system", fields: { system: { title, amount_fen: amount } } };
   }
   const title = stringField(fields, 1);
   if (!title) return;
   const description = stringField(fields, 2);
-  return { type: "system", fields: { info: { title, ...(description ? { description } : {}) } } };
+  return { type: "system", fields: { system: { title, ...(description ? { description } : {}) } } };
 }
 
 export function messageBody(contentType: number, content: Buffer, context: ParseContext = { depth: 0 }): MessageBody {
-  if (context.depth > 16) return unparsed(contentType, content);
-  if (!content.length) return unparsed(contentType, content);
+  if (context.depth > 16) return unparsed(contentType);
+  if (!content.length) return unparsed(contentType);
   const body = decodeBody(contentType, content, context);
   if (body.type === "unknown" || (body.type !== "text" && !Object.keys(body.fields).length)) {
-    return unparsed(contentType, content);
+    return unparsed(contentType);
   }
-  if (context.millis !== undefined && ["image", "voice", "file", "video", "emotion"].includes(body.type)) {
+  if (["image", "voice", "file", "video", "emotion"].includes(body.type)) {
     const media = object(body.fields[body.type]);
     const md5 = typeof media.md5sum === "string" ? media.md5sum : "";
-    const mediaID = imageMediaID(context.millis, body.type === "video" ? body.mediaKey || md5 : md5, body.type === "video" ? undefined : body.mediaKey);
-    if (mediaID) body.fields[body.type] = { ...media, media_id: mediaID };
+    const mediaID = context.millis === undefined ? undefined : imageMediaID(context.millis, body.type === "video" ? body.mediaKey || md5 : md5, body.type === "video" ? undefined : body.mediaKey);
+    delete media.md5sum;
+    if (mediaID) media.media_id = mediaID;
   }
   return body;
 }
@@ -780,18 +781,18 @@ function decodeBody(contentType: number, content: Buffer, context: ParseContext)
   if (contentType === 1022 || contentType === 1988) {
     const fields = protobuf(content, maxWireFieldNumber);
     if (fields && contentType === 1988 && stringField(fields, 14)) {
-      return { type: "event", fields: { info: { event: stringField(fields, 14), description: stringField(fields, 16) } } };
+      return { type: "event", fields: { event: { event: stringField(fields, 14), description: stringField(fields, 16) } } };
     }
     if (fields && contentType === 1022) {
       const items = fields.filter(field => field.number === 1 && field.data).map(field => {
         const entry = protobuf(field.data!, maxWireFieldNumber);
         return { user_id: entry?.find(value => value.number === 1)?.value?.toString() ?? "", description: entry ? stringField(entry, 2) : "" };
       });
-      if (items.length && items.every(item => item.description)) return { type: "event", fields: { info: { item: items } } };
+      if (items.length && items.every(item => item.description)) return { type: "event", fields: { event: { item: items } } };
     }
   }
   if (contentType === 1011 && isUtf8(content) && printable(content.toString())) {
-    return { type: "system", fields: { info: { description: content.toString() } } };
+    return { type: "system", fields: { system: { description: content.toString() } } };
   }
   const notice = systemNotification(contentType, content);
   if (notice) return notice;

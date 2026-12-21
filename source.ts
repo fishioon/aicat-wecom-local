@@ -3,8 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
-const mediaTypes = new Set(["image", "voice", "file", "video", "emotion"]);
-import { conversationType, isGroupRoom, messageBody, replyClientID } from "./content";
+import { isGroupRoom, messageBody, replyClientID } from "./content";
 
 export type LocalConfig = {
   accountId: string;
@@ -14,9 +13,7 @@ export type LocalConfig = {
 export type Position = { position: string };
 type Message = {
   roomid: string;
-  from: string;
-  self: boolean;
-  sender_kind?: "room";
+  from?: string;
 } & Record<string, unknown>;
 type Row = {
   message_id: bigint;
@@ -30,8 +27,22 @@ type Row = {
   content: Uint8Array;
   extra_content: Uint8Array | null;
 };
-export const digest = (value: string | Uint8Array) =>
-  createHash("sha256").update(value).digest("hex");
+function* mediaFields(message: Record<string, unknown>): Generator<{ msgtype: string; body: { media_id: string } }> {
+  const msgtype = message.msgtype;
+  if (typeof msgtype !== "string") return;
+  const body = message[msgtype] as { item?: Record<string, unknown>[]; media_id?: string } | undefined;
+  if (msgtype === "mixed" || msgtype === "chatrecord") {
+    for (const child of body?.item ?? []) yield* mediaFields(child);
+  } else if (body?.media_id) {
+    yield { msgtype, body: body as { media_id: string } };
+  }
+}
+
+function mediaReference(row: Row, msgtype: string, cacheKey: string) {
+  const key = createHash("sha256").update([row.conversation_id, msgtype, cacheKey].join("\0")).digest("base64url");
+  return String(row.message_id) + "." + key;
+}
+
 const stamp = (files: string[]) =>
   files.map((file, index) => {
     try {
@@ -155,42 +166,27 @@ export class Source {
         const { type, segments } = body;
         const clientID = row.extra_content?.length ? replyClientID(row.extra_content) : undefined;
         const replyTo = clientID ? this.parentMessageID(row, clientID) : undefined;
+        const sender = own
+          ? this.config.accountId
+          : row.sender_id && row.sender_id !== 0n
+            ? String(row.sender_id)
+            : undefined;
         const message: Message = {
           msgid: `wecom-local:${row.message_id}`,
           ...(replyTo && { reply_to: replyTo }),
-          action: "send",
-          from: own
-            ? this.config.accountId
-            : row.sender_id && row.sender_id !== 0n
-              ? String(row.sender_id)
-              : row.conversation_id,
-          tolist: [],
+          ...(sender && { from: sender }),
           roomid: row.conversation_id,
           msgtime: millis,
           msgtype: type,
           ...(type === "text" ? { text: { content: body.text ?? "" } } : {}),
           ...body.fields,
-          local_id: String(row.message_id),
-          server_id: String(row.server_id ?? 0n),
-          sequence: String(row.sequence ?? 0n),
-          content_type: contentType,
-          flag: Number(row.flag),
-          self: own,
-          room_type: conversationType(
-            row.conversation_id,
-            this.config.accountId,
-          ),
-          ...(type === "text"
-            ? {
-                mention_status: segments ? "parsed" : "unknown",
-                ...(segments?.mentionIds.length
-                  ? { mention_ids: segments.mentionIds }
-                  : {}),
-              }
+          ...(type === "text" && segments?.mentionIds.length
+            ? { mention_ids: segments.mentionIds }
             : {}),
-          ...(!row.sender_id ? { sender_kind: "room" } : {}),
-          ...(mediaTypes.has(type) ? { media_status: "metadata_only" } : {}),
         };
+        for (const { msgtype, body } of mediaFields(message)) {
+          body.media_id = mediaReference(row, msgtype, body.media_id);
+        }
         this.presentation.observe(row.conversation_id, row.sender_id);
         result.push({
           message,
@@ -219,16 +215,21 @@ export class Source {
     return { position: this.latestPosition() };
   }
 
-  matchesLegacyCursor(position: string, anchor: unknown): boolean {
-    if (position === "0") return anchor === "";
-    if (typeof anchor !== "string" || !/^[0-9a-f]{64}$/.test(anchor)) return false;
+  resolveMedia(reference: string) {
+    const match = /^([1-9][0-9]{0,18})\.[a-zA-Z0-9_-]{43}$/.exec(reference);
+    if (!match || BigInt(match[1]) > 9223372036854775807n) return;
+    this.refresh();
     const row = this.db!.query(
-      "SELECT message_id,server_id,conversation_id,sender_id,send_time,content_type,flag,content FROM message_table WHERE message_id=?",
-    ).get(BigInt(position)) as Row | null;
-    return !!row && anchor === digest(
-      [row.message_id, row.server_id, row.conversation_id, row.sender_id, row.send_time,
-        row.content_type, row.flag, digest(row.content)].map(String).join("\0"),
-    );
+      "SELECT message_id,conversation_id,send_time,content_type,content FROM message_table WHERE message_id=?",
+    ).get(BigInt(match[1])) as Row | null;
+    if (!row?.conversation_id || row.content.length > 8 << 20) return;
+    const millis = Number(row.send_time * 1000n);
+    const parsed = messageBody(Number(row.content_type), Buffer.from(row.content), { millis, depth: 0 });
+    for (const { msgtype, body } of mediaFields({ msgtype: parsed.type, ...parsed.fields })) {
+      if (mediaReference(row, msgtype, body.media_id) === reference) {
+        return { roomid: row.conversation_id, msgtype, mediaID: body.media_id };
+      }
+    }
   }
 
   latestPosition(): string {

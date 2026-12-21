@@ -6,6 +6,6 @@
 
 新增或修正消息类型时，以企业微信会话内容存档**解密后的消息**为准。先查对应类型的官方示例，核对 `msgtype`、消息体字段名、嵌套层级、值类型和字段含义，再用已核实的客户端数据库样本确定映射。拉取游标 `seq` 属于存档传输层。Room 的 `reply_to` 等本地扩展沿用已有约定。[企业微信《获取会话内容》](https://developer.work.weixin.qq.com/document/path/91774)
 
-普通分享链接用 `msgtype: "link"` 和 `link`。`link_url` 是跳转地址，`image_url` 是预览图。名片用 `card`。图文消息 `news` 的条目位于 `info.item`。文本消息的正文放在 `text.content`。链接消息省略 `text`，展示标签和 Agent 的澄清提示分别由展示层和行为层提供。
+普通分享链接用 `msgtype: "link"` 和 `link`。`link_url` 是跳转地址，`image_url` 是预览图。名片用 `card`。图文消息 `news` 的条目位于同名消息体 `news.item`。文本消息的正文放在 `text.content`。链接消息省略 `text`，展示标签和 Agent 的澄清提示分别由展示层和行为层提供。
 
 定向 E2E 用保留原始字段层级的脱敏样本，从扩展输入核对到 Room 历史和 Codex 输入，断言消息类型、字段值及应省略的字段。尚未核实的本地类型或字段保留为未解析，等待样本确认。

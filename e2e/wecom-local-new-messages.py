@@ -31,8 +31,7 @@ def main():
     binary = Path(args.binary).resolve()
     account = '9007199254740995'
     room = 'S:' + account + '_9007199254740997'
-    identity = hashlib.sha256((account + '\0' + str(target)).encode()).hexdigest()
-    cursor_file = home / 'state/wecom-local' / hashlib.sha256(b'wecom-local').hexdigest() / ('cursor-' + identity + '.json')
+    cursor_file = fixture.account_state(home) / 'cursor.json'
     report = {'passed': False, 'checks': [], 'binarySHA256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'command': ['python3', __file__, '--binary', str(binary), '--output', str(root)]}
     process, run = None, 0
     db_path = root / 'plain.db'
@@ -50,7 +49,7 @@ def main():
         db.commit()
 
     def position():
-        return json.loads(cursor_file.read_text())['position'] if cursor_file.exists() else None
+        return json.loads(cursor_file.read_text())['cursor'] if cursor_file.exists() else None
 
     def messages():
         return [json.loads(line) for file in home.glob('rooms/*/context/messages.log') for line in file.read_text().splitlines()]
@@ -93,7 +92,7 @@ def main():
         wait(lambda: position() == '5003')
         time.sleep(1.2)
         assert messages() == []
-        report['checks'].append('First open saves the latest cursor and anchor across 5003 rows; historical messages and conversationless type 675 records do not enter Rooms or block polling')
+        report['checks'].append('First open saves the latest cursor across 5003 rows; historical messages and conversationless type 675 records do not enter Rooms or block polling')
         idle_statuses = reader_statuses()
         assert idle_statuses[-1] == 'connected'
         time.sleep(2.2)

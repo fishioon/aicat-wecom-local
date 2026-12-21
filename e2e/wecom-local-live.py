@@ -80,8 +80,8 @@ def main():
         for file in files:
             for line in file.read_text().splitlines():
                 message = json.loads(line)
-                assert message['local_id'] not in ids, 'duplicate local message ID'
-                ids.add(message['local_id'])
+                assert message['msgid'] not in ids, 'duplicate local message ID'
+                ids.add(message['msgid'])
                 total += 1
                 assert 'raw_content' not in message, 'raw payload in Room history'
             events += len(file.read_text().splitlines())

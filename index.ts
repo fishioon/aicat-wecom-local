@@ -53,7 +53,6 @@ let sending = false;
 let sendQueue = Promise.resolve();
 let pendingSends = 0;
 const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
-const mediaMeta = new Map<string, { roomid: string; msgtype: string }>();
 
 function readSavedConfig(): Partial<LocalConfig> {
   try {
@@ -123,20 +122,6 @@ function parseUploadFilename(disposition: string | null): string {
   return "attachment.bin";
 }
 
-function recordMediaMeta(message: Record<string, unknown>) {
-  const roomid = typeof message.roomid === "string" ? message.roomid : "";
-  const msgtype = typeof message.msgtype === "string" ? message.msgtype : "";
-  if (!roomid || !msgtype) return;
-  const field = message[msgtype] as { media_id?: string } | undefined;
-  if (field && typeof field.media_id === "string" && field.media_id) {
-    mediaMeta.set(field.media_id, { roomid, msgtype });
-    if (mediaMeta.size > 4096) {
-      const first = mediaMeta.keys().next().value;
-      if (first) mediaMeta.delete(first);
-    }
-  }
-}
-
 async function ensureConnected() {
   if (local && source && !paused) {
     verifyAccount();
@@ -199,27 +184,33 @@ async function pollOnce(rawCursor: string) {
   if (!rows.length) {
     return { cursor: position, messages: [] as Record<string, unknown>[] };
   }
-  const { admitted, senderRemarks, identities } = readRoomRemarks(
+  const accountId = local.accountId;
+  const { admitted, identities } = readRoomRemarks(
     local,
     rows.flatMap(({ message }) => (message ? [message.roomid] : [])),
-    rows.flatMap(({ message }) => (message?.from && !message.self && message.sender_kind !== "room" ? [message.from] : [])),
+    rows.flatMap(({ message }) => (message?.from && message.from !== accountId ? [message.from] : [])),
     groups,
   );
   const messages: Record<string, unknown>[] = [];
+  let next = position;
+  let bytes = 0;
   for (const row of rows) {
     const message = row.message;
-    if (!message || !admitted.has(message.roomid)) continue;
-    const remark = !message.self && message.sender_kind !== "room" ? senderRemarks.get(message.from) : undefined;
-    const identity = !message.self && message.sender_kind !== "room" ? identities.get(message.from) : undefined;
+    if (!message || !admitted.has(message.roomid)) {
+      next = row.cursor.position;
+      continue;
+    }
+    const identity = message.from && message.from !== accountId ? identities.get(message.from) : undefined;
     const out: Record<string, unknown> = {
       ...message,
       ...(identity && { sender_identity: identity }),
-      ...(remark === undefined ? {} : { sender_remark: remark }),
     };
-    recordMediaMeta(out);
+    const size = Buffer.byteLength(JSON.stringify(out));
+    if (messages.length && bytes + size > 3 << 20) break;
+    bytes += size;
+    next = row.cursor.position;
     messages.push(out);
   }
-  const next = rows[rows.length - 1].cursor.position;
   return { cursor: next, messages };
 }
 
@@ -232,7 +223,6 @@ async function handleSend(request: Request) {
     msgtype?: string;
     text?: { content?: string };
     file?: { media_id?: string };
-    image?: { media_id?: string };
   };
   if (!body || typeof body.roomid !== "string" || !body.roomid || typeof body.request_id !== "string" || !body.request_id) {
     return fail("INVALID_REQUEST", 400);
@@ -246,8 +236,8 @@ async function handleSend(request: Request) {
       const res = await sender.send(body);
       return json({ msgid: (res as { messageId?: string })?.messageId });
     }
-    if (body.msgtype === "file" || body.msgtype === "image") {
-      const mediaID = body.msgtype === "file" ? body.file?.media_id : body.image?.media_id;
+    if (body.msgtype === "file") {
+      const mediaID = body.file?.media_id;
       const uploaded = typeof mediaID === "string" ? uploadedMedia.get(mediaID) : undefined;
       if (!uploaded || !fs.existsSync(uploaded.file)) {
         recentRequests.delete(body.request_id);
@@ -268,12 +258,12 @@ async function handleSend(request: Request) {
   }
 }
 
-async function handleGetMedia(mediaID: string, signal: AbortSignal) {
-  if (!local || !groupRemarks) return fail("LOCAL_DATABASE_NOT_CONNECTED", 503);
+async function handleGetMedia(reference: string, signal: AbortSignal) {
+  if (!local || !source || !groupRemarks) return fail("LOCAL_DATABASE_NOT_CONNECTED", 503);
   verifyAccount();
-  const meta = mediaMeta.get(mediaID);
-  const msgtype = meta?.msgtype || "image";
-  const roomid = meta?.roomid || "";
+  const meta = source.resolveMedia(reference);
+  if (!meta) return fail("MEDIA_UNAVAILABLE", 404);
+  const { roomid, msgtype, mediaID } = meta;
   const isFile = msgtype === "file" || msgtype === "video" || msgtype === "voice";
   const isEmotion = msgtype === "emotion";
   const cache =
@@ -286,7 +276,7 @@ async function handleGetMedia(mediaID: string, signal: AbortSignal) {
           : isEmotion
             ? emotionCacheDirectory
             : imageCacheDirectory;
-  const allowed = () => !roomid || !isGroupRoom(roomid) || groupRemarks!.read().has(roomid);
+  const allowed = () => !isGroupRoom(roomid) || groupRemarks!.read().has(roomid);
   if (!cache || !allowed()) return fail("MEDIA_UNAVAILABLE", 404);
 
   const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
@@ -295,7 +285,7 @@ async function handleGetMedia(mediaID: string, signal: AbortSignal) {
   try {
     let staged = await stage(cache, mediaID, tmp);
     verifyAccount();
-    if (!staged && roomid) {
+    if (!staged) {
       const key = msgtype + "\0" + roomid + "\0" + mediaID;
       let lookup = mediaLookups.get(key);
       if (!lookup) {
@@ -325,7 +315,7 @@ async function handleGetMedia(mediaID: string, signal: AbortSignal) {
     return new Response(data, {
       headers: {
         "Content-Type": "application/octet-stream",
-        "Content-Disposition": `attachment; filename="${path.basename(staged.path)}"`,
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(staged.path)).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16))}`,
         "Cache-Control": "no-store",
       },
     });
@@ -392,6 +382,7 @@ async function api(request: Request, url: URL) {
       id,
       name: m.name,
       ...(m.avatar ? { avatar: m.avatar } : {}),
+      ...(m.remark ? { remark: m.remark } : {}),
     }));
     return json({
       id: found.roomid,

@@ -30,14 +30,14 @@ try:
   for line in log.read_text().splitlines() if log.exists() else []:
    if 'msg="message task ' not in line:continue
    fields=dict(part.split('=',1) for part in shlex.split(line) if '=' in part)
-   if fields.get('room')!=room_id or int(fields.get('localID') or '0')<=since:continue
-   latest[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'local_id':fields['localID']}}
+   if fields.get('room')!=room_id or int((fields.get('message') or '').removeprefix('wecom-local:') or '0')<=since:continue
+   latest[fields['task']]={'id':fields['task'],'status':fields['status'],'trigger':{'msgid':fields['message']}}
   tasks=list(latest.values())
   contexts=[json.loads(x) for x in (room/'context/messages.log').read_text().splitlines()]
-  replies=[m for m in contexts if int(m.get('local_id','0'))>since and m.get('self')]
-  self_ids={m['local_id'] for m in contexts if m.get('self')}
-  bad_self=any(t['trigger']['local_id'] in self_ids for t in tasks)
-  sample={'at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'tasks':[{'id':t['id'],'messageId':t['trigger'].get('local_id'),'status':t['status'],'error':t.get('error','')[:700]} for t in tasks],'outgoingRows':len(replies),'selfTrigger':bad_self}
+  replies=[m for m in contexts if int(m.get('msgid','').removeprefix('wecom-local:') or '0')>since and m.get('self')]
+  self_ids={m['msgid'] for m in contexts if m.get('self')}
+  bad_self=any(t['trigger']['msgid'] in self_ids for t in tasks)
+  sample={'at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'tasks':[{'id':t['id'],'messageId':t['trigger'].get('msgid'),'status':t['status'],'error':t.get('error','')[:700]} for t in tasks],'outgoingRows':len(replies),'selfTrigger':bad_self}
   report['samples'].append(sample)
   key=json.dumps({k:v for k,v in sample.items() if k!='at'},sort_keys=True)
   if key!=last:print(json.dumps(sample,ensure_ascii=False),flush=True);last=key
@@ -47,7 +47,7 @@ try:
   if completed and len(completed)==len(tasks) and matched and not bad_self:
    if stable is None:stable=time.monotonic()
    if time.monotonic()-stable>=12:
-    report.update({'passed':True,'taskCount':len(tasks),'sentReplies':len(replies),'incomingIds':[t['trigger']['local_id'] for t in tasks],'outgoingIds':[m['local_id'] for m in replies],'checks':['new non-self group message automatically started Agent work','real Codex task completed','runtime log records task completion','reply appeared in the Room message log through DB/WAL','own outgoing echo did not create an Agent task','no manual send performed by observer']});break
+    report.update({'passed':True,'taskCount':len(tasks),'sentReplies':len(replies),'incomingIds':[t['trigger']['msgid'] for t in tasks],'outgoingIds':[m['msgid'] for m in replies],'checks':['new non-self group message automatically started Agent work','real Codex task completed','runtime log records task completion','reply appeared in the Room message log through DB/WAL','own outgoing echo did not create an Agent task','no manual send performed by observer']});break
   else:stable=None
   (root/'automatic-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
   time.sleep(2)

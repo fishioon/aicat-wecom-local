@@ -56,13 +56,13 @@ def main():
         while time.monotonic()<deadline:
             context=room/'context/messages.log'
             messages=[json.loads(line) for line in context.read_text().splitlines()] if context.exists() else []
-            found=[m for m in messages if m.get('self') and m.get('local_id') and m.get('text',{}).get('content')==marker]
+            found=[m for m in messages if m.get('self') and m.get('msgid') and m.get('text',{}).get('content')==marker]
             if found:break
             time.sleep(.25)
         matches=[m for m in messages if m.get('text',{}).get('content')==marker]
         check('the send is not written to the Room log; exactly one self database echo preserves the exact text',len(found)==1 and len(matches)==1 and found[0]['text']['content']==marker and found[0].get('self') is True)
         report['echoWaitAfterReceiptMs']=round((time.monotonic()-echo_started)*1000,2)
-        local_id=found[0]['local_id']
+        local_id=found[0]['msgid']
         check('no duplicate Room journal is created',not (room/'messages.jsonl').exists())
         report['localMessageId']=local_id
         report['passed']=True

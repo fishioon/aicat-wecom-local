@@ -4,10 +4,8 @@ import http.server
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -16,7 +14,7 @@ def main():
     package = Path(__file__).resolve().parent.parent
     manifest = json.loads((package / 'package.json').read_text())
     extension = manifest['aicat']['id']
-    cases = ('wpk', 'wpk-hands') if extension == 'wpk' else ('wecom-local', 'wecom-local-new-messages', 'wecom-local-send', 'wecom-local-agent', 'wecom-local-triggers', 'wecom-local-replies', 'wecom-local-payments', 'wecom-local-ui')
+    cases = ('wecom-local', 'wecom-local-new-messages', 'wecom-local-send', 'wecom-local-agent', 'wecom-local-triggers', 'wecom-local-replies', 'wecom-local-payments', 'wecom-local-ui')
     parser = argparse.ArgumentParser()
     parser.add_argument('--aicat', default=str(package.parent / 'aicat'))
     parser.add_argument('--output')
@@ -54,7 +52,7 @@ def main():
             pass
     registry = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Registry)
     threading.Thread(target=registry.serve_forever, daemon=True).start()
-    env = {**os.environ, 'AICAT_E2E_PLUGIN_REGISTRY': 'http://127.0.0.1:' + str(registry.server_address[1]), 'AICAT_E2E_BACKGROUND': '1'}
+    env = {**os.environ, 'AICAT_E2E_PLUGIN_VERSION': manifest['version'], 'AICAT_E2E_PLUGIN_REGISTRY': 'http://127.0.0.1:' + str(registry.server_address[1]), 'AICAT_E2E_BACKGROUND': '1'}
     binaries = output / 'bin'
     binaries.mkdir()
     (binaries / 'channel-host').symlink_to(runtime, target_is_directory=True)
@@ -66,12 +64,6 @@ def main():
     wrapper.write_text('#!' + sys.executable + '\nimport os,subprocess,sys\nargs=sys.argv[1:]\nhome=args[args.index("--home")+1]\nsubprocess.run(' + repr([str(installer)]) + '+[home,' + repr(extension) + '],check=True,stdout=sys.stderr)\nos.execv(' + repr(str(cli)) + ',[' + repr(str(cli)) + ']+args)\n')
     wrapper.chmod(0o700)
     try:
-        if extension == 'wpk':
-            for source_name, binary_name in (('wpk.go', 'wpk-transport-e2e'), ('wpk-page.go', 'wpk-page-e2e')):
-                with tempfile.TemporaryDirectory(prefix='extension-e2e-', dir=aicat / 'build') as temp:
-                    source_file = Path(temp) / 'main.go'
-                    shutil.copy2(package / 'e2e' / source_name, source_file)
-                    subprocess.run(['python3', str(aicat / 'scripts/proxy-go.py'), 'build', '-race', '-tags', 'e2e', '-trimpath', '-o', str(binaries / binary_name), str(source_file)], cwd=aicat, env=env, check=True)
         for case in cases:
             if args.only and case != args.only and not (args.only == 'wecom-local-ui' and case == 'wecom-local'):
                 continue
@@ -80,8 +72,6 @@ def main():
                 command = ['node', 'e2e/' + case + '.cjs', str(desktop), str(output / 'wecom-local'), str(destination)]
             elif case in ('wecom-local-replies', 'wecom-local-payments'):
                 command = [sys.executable, 'e2e/wecom-local-agent.py', '--only-' + case.removeprefix('wecom-local-'), '--binary', str(wrapper), '--output', str(destination)]
-            elif extension == 'wpk':
-                command = ['node', 'e2e/' + case + '.cjs', str(binaries / 'aicat-e2e'), str(destination)]
             else:
                 command = [sys.executable, 'e2e/' + case + '.py', '--binary', str(wrapper), '--output', str(destination)]
             print('E2E: ' + case, flush=True)

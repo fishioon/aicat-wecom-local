@@ -5,7 +5,7 @@ import { colleagueRemarkSQL, directSearchTarget, externalRemarkSQL } from "./roo
 import { openDatabase, type Database } from "./sqlite";
 import type { LocalConfig } from "./source";
 
-type Person = { name: string; avatar: string };
+type Person = { name: string; avatar: string; remark?: string };
 export type Presentation = { roomid: string; name: string; avatar: string; kind: string; members: Record<string, Person> };
 type RoomProfile = { value: Presentation; searchName: string };
 const text = (value: unknown) => typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
@@ -115,7 +115,12 @@ export class PresentationReader {
         const colleague = rows(remarks, colleagueRemarkSQL, id)[0];
         const external = rows(users, externalRemarkSQL, id)[0];
         const robot = user ? undefined : rows(users, "SELECT name,head_url FROM room_robot WHERE robotid=?", id)[0];
-        return { name: text(colleague?.remark_name) || text(external?.real_remarks) || text(external?.remarks) || text(user?.name) || text(user?.english_name) || text(robot?.name), avatar: avatar(user?.avator_url || robot?.head_url) };
+        const remark = text(colleague?.remark_name) || text(external?.real_remarks) || text(external?.remarks);
+        return {
+          name: remark || text(user?.name) || text(user?.english_name) || text(robot?.name),
+          avatar: avatar(user?.avator_url || robot?.head_url),
+          ...(remark ? { remark } : {}),
+        };
       };
       if (checkTargets && !this.directNames) {
         const names = new Set<string>();

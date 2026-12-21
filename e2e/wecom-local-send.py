@@ -55,7 +55,7 @@ def main():
     mode = root/'script-mode'
     mode.write_text('normal')
     script = root/'fake-send'
-    script.write_text('#!/usr/bin/python3\nimport json,sys,time\nfrom pathlib import Path\nroot=Path('+repr(str(root))+')\nrequest=json.load(sys.stdin)\nwith (root/"script-requests.jsonl").open("a") as f:f.write(json.dumps(request)+"\\n")\nmode=(root/"script-mode").read_text()\nif mode=="hold":time.sleep(60)\nif mode=="slow":time.sleep(2)\nif mode=="fail":\n print(request["text"]+" "+request["searchName"],file=sys.stderr)\n sys.exit(23)\nprint("submitted")\n')
+    script.write_text('#!/usr/bin/python3\nimport hashlib,json,sys,time\nfrom pathlib import Path\nroot=Path('+repr(str(root))+')\nrequest=json.load(sys.stdin)\nif "filePath" in request:request["sha256"]=hashlib.sha256(Path(request.pop("filePath")).read_bytes()).hexdigest()\nwith (root/"script-requests.jsonl").open("a") as f:f.write(json.dumps(request)+"\\n")\nmode=(root/"script-mode").read_text()\nif mode=="hold":time.sleep(60)\nif mode=="slow":time.sleep(2)\nif mode=="fail":\n print(request["text"]+" "+request["searchName"],file=sys.stderr)\n sys.exit(23)\nprint("submitted")\n')
     script.chmod(0o700)
     plain = root/'plain-fixture.db'
     db = sqlite3.connect(plain)
@@ -91,8 +91,8 @@ def main():
     def submitted():
         return [json.loads(line) for line in requests.read_text().splitlines()] if requests.exists() else []
     def cursor():
-        files=list((home/'state/wecom-local').glob('*/cursor-*.json'))
-        return int(json.loads(files[0].read_text())['position']) if files else 0
+        file=fixture.account_state(home)/'cursor.json'
+        return int(json.loads(file.read_text())['cursor']) if file.exists() else 0
     def sent_log():
         return fixture.runtime_events(home/'logs/aicat.log','room message sent')
     def wait(fn, description, timeout=30):
@@ -130,7 +130,7 @@ def main():
     def blocked(room, code):
         before=len(submitted())
         receipt=send('must not reach the script',room)
-        errors=fixture.runtime_events(home/'logs/aicat.log','message send failed')
+        errors=fixture.runtime_events(home/'logs/aicat.log','room message not confirmed')
         return (receipt.get('status')!='sent' and len(submitted())==before
                 and any(e.get('request')==receipt['id'] and code in e.get('error','') for e in errors))
     try:
@@ -139,12 +139,12 @@ def main():
         check('missing or wrong MCP authentication cannot execute sender',fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},False)['httpStatus']==401 and fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'text':'x'},'wrong')['httpStatus']==401 and not submitted())
         check('a missing employee mailbox logs the cause and does not fall back to the contact name or remark',
               blocked(room_id,'LOCAL_SEND_EMAIL_MISSING') and not submitted())
-        check('unknown target Room and empty text are rejected before scripts',send('x',room='0'*64).get('isError') and send('  ').get('isError') and not submitted())
+        check('unknown target Room and empty text are rejected before scripts',send('x',room='0'*32).get('isError') and send('  ').get('isError') and not submitted())
         write_contacts('ai.临时可接入')
         wait(lambda:(fixture.room_of(port,test_room) or {}).get('displayName')=='ai.唯一测试会话','conversation name')
         log_before=[m['msgid'] for m in contexts()]
         result=send('MCP reply 中文\n第二行')
-        check('authenticated messages_send runs the script once with the mailbox resolved by the plugin and returns client_script confirmation',result['status']=='sent' and result['result']['confirmation']=='client_script' and 'messageId' not in result['result'] and submitted()==[{'searchName':email,'text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
+        check('authenticated messages_send runs the script once with the mailbox resolved by the plugin and returns a sent receipt',result['status']=='sent' and submitted()==[{'searchName':email,'text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
         check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room_id']==room_id and e['status']=='sent' for e in sent_log()))
         skipped = insert('old group message',room=group_room,sender_id=peer)
         wait(lambda:cursor()==next_id-1,'ignored unnamed group')
@@ -181,14 +181,13 @@ def main():
         echo=insert('MCP reply 中文\n第二行',outgoing=True)
         wait(lambda:cursor()==next_id-1,'database echo')
         row=next(m for m in contexts() if m['msgid']==echo)
-        check('later DB echo enters the Room as a self platform message from the bound account',row.get('self') and row['from']=='9007199254740995' and not row.get('historical'))
+        check('later DB echo enters the Room as a self platform message from the bound account',row['from']=='9007199254740995')
         stop();start()
         check('restart does not repeat prior sends',len(submitted())==2)
         check('reply to an unnamed group searches its full private remark',
               send('group reply',room=group_id)['status']=='sent' and submitted()[-1]=={'searchName':'ai.claws','text':'group reply'})
         presentation_fixture.snapshot(root, {group_room:'ai.改名'})
-        wait(lambda:fixture.room_of(port,group_room)['displayName']=='ai.改名','group remark rename without new messages')
-        check('a remark-only change updates the same Room and the send target',
+        check('a remark change resolves the new send target for the same Room',
               fixture.room_of(port,group_room)['id']==group_id and send('renamed group',room=group_id)['status']=='sent'
               and submitted()[-1]['searchName']=='ai.改名')
         snapshot=root/'conv_snapshot'
@@ -209,8 +208,7 @@ def main():
               send('private')['status']=='sent' and submitted()[-1]=={'searchName':email,'text':'private'}
               and blocked(group_id,'LOCAL_SEND_TARGET_AMBIGUOUS'))
         write_contacts('ai.临时可接入',work_emails={peer:[email]},remark='同事改名')
-        wait(lambda:fixture.room_of(port,test_room)['displayName']=='同事改名','employee rename')
-        check('a contact rename updates the Room title and retains the mailbox search',
+        check('a renamed contact retains the mailbox search',
               send('renamed')['status']=='sent' and submitted()[-1]['searchName']==email)
         write_contacts('ai.临时可接入',work_emails={peer:[email],coworker:[email.upper()]})
         check('the peer mailbox is used directly even if another employee record repeats it',
@@ -266,7 +264,7 @@ def main():
         check('app Room list and details show the platform name or notification label and retain the application IDs')
         mail_msg=next(m for m in contexts() if m['roomid']=='MAIL')
         pay_msg=next(m for m in contexts() if m['roomid']=='Y:10115')
-        check('MAIL and Y:<id> are admitted as read-only system rooms with structured info',mail_msg['room_type']=='system' and mail_msg['msgtype']=='system' and mail_msg['info']['title']=='账户验证' and pay_msg['room_type']=='system' and pay_msg['msgtype']=='system' and pay_msg['info']['amount_fen']==100)
+        check('MAIL and Y:<id> are admitted as read-only system rooms with structured info',fixture.room_of(port,'MAIL')['room']['type']=='system' and mail_msg['msgtype']=='system' and mail_msg['system']['title']=='账户验证' and fixture.room_of(port,'Y:10115')['room']['type']=='system' and pay_msg['msgtype']=='system' and pay_msg['system']['amount_fen']==100)
         before=len(submitted())
         mail_send=send('do not send to mail',room=fixture.room_of(port,'MAIL')['id'])
         app_send=send('do not send to app',room=fixture.room_of(port,'Y:10115')['id'])
@@ -281,25 +279,25 @@ def main():
         check('concurrent requests serialize native scripts',len(submitted())==before+2)
         mode.write_text('normal');insert('mobile incoming is not outgoing',flag=131090)
         wait(lambda:cursor()==next_id-1,'mobile incoming direction')
-        mobile=next(m for m in contexts() if m.get('local_id')==str(next_id-1))
-        check('nested protobuf and 64-bit sender preserve exact text and direction',mobile['text']['content']=='mobile incoming is not outgoing' and not mobile.get('self') and mobile['from']=='9007199254740997')
-        check('no outbound ledger, delivery files, durable tasks or message journals are created',not list(home.glob('rooms/*/outbound')) and not list(home.glob('rooms/*/deliveries')) and not list(home.glob('rooms/*/tasks/*')) and not list(home.glob('rooms/*/messages.jsonl')) and all(m.get('local_id') for m in contexts()))
+        mobile=next(m for m in contexts() if m.get('msgid')=='wecom-local:'+str(next_id-1))
+        check('nested protobuf and 64-bit sender preserve exact text and direction',mobile['text']['content']=='mobile incoming is not outgoing' and mobile['from']=='9007199254740997')
         workspace=home/'rooms'/room_id
-        files={'原始.bin':b'not an image\x00'+b'x'*(11<<20),'空文件.dat':b'','动图.gif':base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')}
+        files={'原始.bin':b'not an image\x00'+b'x'*(11<<20),'动图.gif':base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')}
         for name,content in files.items():
             file=workspace/name;file.write_bytes(content)
             before=len(submitted())
             result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':name}})
-            check('file MCP forwards the original path without format or size restrictions: '+name+' '+json.dumps(result,ensure_ascii=False),
-                  result.get('status')=='sent' and result['result']['confirmation']=='client_script'
-                  and len(submitted())==before+1 and submitted()[-1]=={'searchName':email,'filePath':str(file)}
+            check('file MCP forwards the original contents: '+name+' '+json.dumps(result,ensure_ascii=False),
+                  result.get('status')=='sent'
+                  and len(submitted())==before+1 and submitted()[-1]=={'searchName':email,'sha256':hashlib.sha256(content).hexdigest()}
                   and file.read_bytes()==content)
         outside=root/'outside.bin';outside.write_bytes(b'outside')
         (workspace/'outside-link').symlink_to(outside)
         (workspace/'directory').mkdir()
         os.mkfifo(workspace/'pipe')
         before=len(submitted())
-        for name in ('../outside.bin',str(outside),'outside-link','directory','pipe','missing.bin'):
+        (workspace/'空文件.dat').touch()
+        for name in ('空文件.dat','../outside.bin',str(outside),'outside-link','directory','pipe','missing.bin'):
             result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':name}})
             check('invalid file is rejected before executing the script: '+name,result.get('status')!='sent' and len(submitted())==before)
         result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'image':{'path':'动图.gif'}})

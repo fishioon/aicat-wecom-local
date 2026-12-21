@@ -23,10 +23,11 @@ export async function run(fixture: string, root: string) {
     readFileSync(join(fixture, "fixture-key.json"), "utf8"),
   );
   const mode = readFileSync(join(root, "initialization-mode"), "utf8");
+  const switched = mode === "switched";
   const context: KeyContext = {
-    vid: BigInt(input.accountId),
+    vid: BigInt(input.accountId) + (switched ? 2n : 0n),
     gid: 9007199254741999n,
-    corpid: 9007199254742001n,
+    corpid: switched ? 9007199254742003n : 9007199254742001n,
     device: Buffer.from("00000000-0000-0000-0000-000000000000"),
     version: clientVersion("5.0.16.95149"),
     sk2: Buffer.alloc(16, 3),
@@ -46,7 +47,7 @@ export async function run(fixture: string, root: string) {
         profileRoot,
         "Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles",
       );
-      const selection = "1234567890abcdef1234567890abcdef";
+      const selection = switched ? "b".repeat(32) : "1234567890abcdef1234567890abcdef";
       mkdirSync(join(profiles, selection), { recursive: true, mode: 0o700 });
       if (mode === "missing-login")
         rmSync(join(profiles, "setting.json"), { force: true });
@@ -76,7 +77,7 @@ export async function run(fixture: string, root: string) {
         );
       }
       const profile = loadProfile(profileRoot);
-      const alternate = "b".repeat(32);
+      const alternate = switched ? "1234567890abcdef1234567890abcdef" : "b".repeat(32);
       mkdirSync(join(profiles, alternate), { recursive: true, mode: 0o700 });
       writeFileSync(join(profiles, alternate, "io_data.json"), JSON.stringify({
         user_info: encode([[1, 0, context.vid + 2n], [13, 0, context.corpid + 2n], [24, 0, context.gid]]).toString("base64"),
