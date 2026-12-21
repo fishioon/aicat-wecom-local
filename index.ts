@@ -20,7 +20,7 @@ const initializerPath = process.env.AICAT_NATIVE_INITIALIZER;
 const sendScriptPath = process.env.AICAT_NATIVE_SEND_SCRIPT;
 const expectedAuth = token ? Buffer.from("Bearer " + token) : null;
 const FIXED_USERNAME = "local";
-const sessions = new Map<string, { token: Buffer; account: string }>();
+let sessionToken: Buffer | undefined;
 const maxFile = 32 * 1024 * 1024;
 const longPollMs = 30000;
 
@@ -74,6 +74,7 @@ function saveConfig(cfg: LocalConfig) {
 function pauseAccount(): never {
   if (!paused) {
     paused = true;
+    sessionToken = undefined;
     sender?.close();
     source?.close();
   }
@@ -183,15 +184,9 @@ function checkSessionAuth(request: Request) {
   const auth = request.headers.get("authorization") ?? "";
   if (!auth.startsWith("Bearer ")) throw Error("SERVICE_UNAUTHORIZED");
   const raw = Buffer.from(auth.slice(7));
-  let boundAccount: string | null = null;
-  for (const sess of sessions.values()) {
-    if (raw.length === sess.token.length && timingSafeEqual(raw, sess.token)) {
-      boundAccount = sess.account;
-      break;
-    }
+  if (!sessionToken || raw.length !== sessionToken.length || !timingSafeEqual(raw,sessionToken)) {
+    throw Error("SERVICE_UNAUTHORIZED");
   }
-  if (!boundAccount) throw Error("SERVICE_UNAUTHORIZED");
-  if (boundAccount !== local.accountId) throw Error("LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED");
   verifyAccount();
 }
 
@@ -343,11 +338,9 @@ async function api(request: Request, url: URL) {
   const route = url.pathname.slice(4);
 
   if (request.method === "POST" && route === "connect") {
-    if (expectedAuth) {
-      const auth = Buffer.from(request.headers.get("authorization") ?? "");
-      if (auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) {
-        return fail("SERVICE_UNAUTHORIZED", 401);
-      }
+    const auth = Buffer.from(request.headers.get("authorization") ?? "");
+    if (!expectedAuth || auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) {
+      return fail("SERVICE_UNAUTHORIZED", 401);
     }
     const body = (await request.json().catch(() => ({}))) as { username?: string };
     const username = typeof body.username === "string" ? body.username.trim() : "";
@@ -362,13 +355,12 @@ async function api(request: Request, url: URL) {
         avatar = p.avatar;
       }
     } catch {}
-    const sessionToken = randomBytes(24).toString("hex");
-    sessions.set(FIXED_USERNAME, { token: Buffer.from(sessionToken), account: local!.accountId });
+    sessionToken ??= Buffer.from(randomBytes(24).toString("hex"));
     return json({
       channel_id: "wecom-local",
       username: FIXED_USERNAME,
       name: "企业微信客户端",
-      token: sessionToken,
+      token: sessionToken.toString(),
       capabilities: ["rooms", "send", "media"],
       me: { id: local!.accountId, ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) },
     });
