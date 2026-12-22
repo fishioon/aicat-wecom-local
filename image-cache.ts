@@ -26,6 +26,14 @@ export function emotionMediaID(millis: number, md5sum: string, fallbackMD5?: str
   return imageMediaID(millis, md5sum, fallbackMD5);
 }
 
+export function hasCachedImage(root: string, mediaID: string): boolean {
+  try {
+    return !cachedImages(root, mediaID).next().done;
+  } catch {
+    return false;
+  }
+}
+
 export async function waitForImage(root: string, mediaID: string, signal: AbortSignal): Promise<boolean> {
   const deadline = performance.now() + imageCacheWaitMillis;
   while (!signal.aborted) {

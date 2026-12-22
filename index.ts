@@ -9,7 +9,7 @@ import { openAccount } from "./account";
 import { identityGuard } from "./client-profile";
 import { GroupRemarksReader, compileRemarkPattern, readRoomRemarks, matchesRemark } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
-import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
+import { hasCachedImage, stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
 
 const root = process.env.AICAT_STATE_DIR || path.join(os.tmpdir(), "aicat-wecom-local");
 const token = process.env.AICAT_TOKEN || "";
@@ -49,10 +49,49 @@ let fileCacheDirectory: string | undefined;
 let videoCacheDirectory: string | undefined;
 let voiceCacheDirectory: string | undefined;
 let emotionCacheDirectory: string | undefined;
-let sending = false;
-let sendQueue = Promise.resolve();
+let uiQueue = Promise.resolve();
 let pendingSends = 0;
+const pendingOpens = new Map<string, Promise<void>>();
 const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
+
+function enqueueUI<T>(task: () => Promise<T>): Promise<T> {
+  const run = uiQueue.then(task);
+  uiQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+function scheduleOpenConversation(roomid: string): Promise<void> {
+  let run = pendingOpens.get(roomid);
+  if (!run) {
+    run = enqueueUI(async () => {
+      if (paused) return;
+      await sender?.openConversation(roomid)?.catch(() => {});
+    }).finally(() => {
+      if (pendingOpens.get(roomid) === run) pendingOpens.delete(roomid);
+    });
+    pendingOpens.set(roomid, run);
+  }
+  return run;
+}
+
+function prewarmImageChats(messages: Record<string, unknown>[]) {
+  if (!local || !source || !imageCacheDirectory || paused) return;
+  const rooms = new Set<string>();
+  for (const msg of messages) {
+    const roomid = typeof msg.roomid === "string" ? msg.roomid : "";
+    if (!roomid || msg.from === local.accountId || msg.msgtype !== "image") continue;
+    const ref = typeof (msg.image as { media_id?: unknown } | undefined)?.media_id === "string"
+      ? (msg.image as { media_id: string }).media_id
+      : "";
+    if (!ref) continue;
+    const meta = source.resolveMedia(ref);
+    if (!meta || hasCachedImage(imageCacheDirectory, meta.mediaID)) continue;
+    rooms.add(roomid);
+  }
+  for (const roomid of rooms) {
+    void scheduleOpenConversation(roomid);
+  }
+}
 
 function readSavedConfig(id: string): Partial<LocalConfig> {
   const current = path.join(directory(id), "account.json");
@@ -233,7 +272,6 @@ async function handleSend(request: Request) {
   if (isSystemRoom(body.roomid)) return fail("LOCAL_SEND_TARGET_UNSUPPORTED", 400);
   if (!rememberRequest(body.request_id)) return json({});
 
-  sending = true;
   try {
     if (body.msgtype === "text") {
       const res = await sender.send(body);
@@ -256,8 +294,6 @@ async function handleSend(request: Request) {
   } catch (e) {
     recentRequests.delete(body.request_id);
     throw e;
-  } finally {
-    sending = false;
   }
 }
 
@@ -292,7 +328,7 @@ async function handleGetMedia(reference: string, signal: AbortSignal) {
       let lookup = mediaLookups.get(key);
       if (!lookup) {
         const ready = (async () => {
-          if (!sending) await sender?.openConversation(roomid)?.catch(() => {});
+          await scheduleOpenConversation(roomid);
           if (paused) return false;
           return waitFor(cache, mediaID, signal);
         })();
@@ -360,6 +396,7 @@ async function api(request: Request, url: URL) {
     while (true) {
       const result = await pollOnce(cursor);
       if (result.messages.length > 0 || result.cursor !== cursor || Date.now() >= deadline) {
+        if (result.messages.length > 0) prewarmImageChats(result.messages);
         return json(result);
       }
       if (request.signal.aborted) return json(result);
@@ -416,11 +453,11 @@ async function api(request: Request, url: URL) {
   if (request.method === "POST" && route === "messages") {
     if (pendingSends >= 16) return fail("SEND_BUSY", 429);
     pendingSends++;
-    const run = sendQueue.then(() => handleSend(request));
+    const run = enqueueUI(() => handleSend(request));
     const release = () => {
       pendingSends--;
     };
-    sendQueue = run.then(release, release);
+    run.then(release, release);
     return run;
   }
 
