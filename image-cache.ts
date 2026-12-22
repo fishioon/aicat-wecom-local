@@ -247,6 +247,8 @@ async function copyOriginal(filename: string, directory: string, name: string, n
       staged = stripped.toLowerCase().endsWith(ext) ? stripped : stripped + ext;
     } else if (ext === ".gif" && !/\.gif$/i.test(name)) {
       staged = name + ".gif";
+    } else if (ext && !/\.(?:gif|png|jpe?g|webp)$/i.test(name)) {
+      staged = name + ext;
     }
     const destination = path.join(directory, staged);
     const copied = await Bun.write(destination, Bun.file(file), { mode: 0o600, createPath: false });
