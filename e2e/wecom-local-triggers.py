@@ -42,7 +42,8 @@ def main():
   nonlocal seq
   with lock:
    seq+=1;id=str(seq)
-   db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(seq,seq,seq,int(sender or (account if own else peer)),room,typ,int(time.time())-age,83886080,raw if raw is not None else content(text,mentions)))
+   if sender is None:sender=account if own else (other_peer if room==other_direct else peer)
+   db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(seq,seq,seq,int(sender),room,typ,int(time.time())-age,83886080,raw if raw is not None else content(text,mentions)))
    db.commit();base.fixture.publish(plain,target);return id
  employee_emails={direct:'peer@example.test',other_direct:'second@example.test'}
  group_remarks={room:'ai.'+name for room,name in routes.items() if room.startswith('R:')}
@@ -106,6 +107,15 @@ def main():
   ignored('ordinary group text');ignored('@AI CAD literal text');ignored('mention another account',mentions=[(peer,'AI CAD')]);ignored('wechat mention another account',typ=2,raw=wechat_content('other peer',[(peer,'AI CAD')]))
   unknown=insert('mention in unknown type',room='unknown-room',mentions=[(account,'AI CAD')]);wait(lambda:cursor()>=int(unknown),'unknown conversation skipped')
   check('unknown conversation with a matching mention is skipped while the cursor advances',not any(m.get('msgid')=='wecom-local:'+unknown for m in contexts()))
+  rejected=[
+   insert('wrong private sender',room=direct,sender=other_peer),
+   insert('missing private sender',room=direct,sender='0'),
+   insert('unrelated private room',room='S:'+peer+'_'+other_peer),
+   insert('self-only private room',room='S:'+account+'_'+account,own=True),
+  ]
+  wait(lambda:cursor()>=int(rejected[-1]),'invalid private rows skipped')
+  check('invalid private senders and rooms advance the cursor without history, Agent or reply',
+   not {'wecom-local:'+id for id in rejected}.intersection(m['msgid'] for m in contexts()) and not turns() and not submissions())
   ignored('wake not automatic',room='R:999',mentions=[(account,'AI CAD')]);ignored('chat disabled direct',room=other_direct)
   check('unmatched group text, literal names, other accounts, non-automatic Rooms and chat-disabled direct messages enter Room without Agent work',not turns() and not submissions())
   m=triggers('private request',room=direct);check('chat rule triggers on direct messages from others',base.fixture.room_of(port,direct)['room']['type']=='direct')
@@ -169,12 +179,18 @@ def main():
         and unrelated['link']['link_url']=='https://example.org/article')
   check('each turn sends once through MCP and self echoes never trigger Agent',len(turns())==len(submissions()) and not errors)
   before=len(contexts());calls=len(submissions())
+  group_id=base.fixture.room_of(port,'R:100')['id']
   presentation_fixture.snapshot(root, {})
   revoked=insert('wake after removal',mentions=[(account,'AI CAD')])
-  wait(lambda:cursor()>=int(revoked),'revoked group with matching mention')
-  check('a revoked group cannot trigger via mention or regex even if the Room is automatic',
+  wait(lambda:cursor()>=int(revoked),'removed group skipped')
+  check('removing the remark skips a matching mention without storing, triggering or sending',
         len(contexts())==before and len(turns())==calls and len(submissions())==calls)
   presentation_fixture.snapshot(root,group_remarks)
+  triggers('wake after approval',mentions=[(account,'AI CAD')])
+  check('restoring approval only triggers new messages without changing automation',
+        len(turns())==calls+1 and len(submissions())==calls+1 and base.fixture.room_of(port,'R:100')['settings']['automatic']
+        and base.fixture.room_of(port,'R:100')['id']==group_id and all(m['msgid']!='wecom-local:'+revoked for m in contexts()))
+  before=len(contexts());calls=len(submissions())
   stop();start()
   check('normal restart resumes the saved cursor without repeating turns or sends',len(contexts())==before and not turns() and len(submissions())==calls)
 

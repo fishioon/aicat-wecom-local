@@ -19,17 +19,22 @@ type ColleagueContact = { remark_name: string | null };
 const cleanTarget = (value: unknown) =>
   typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
 
-export function compileRemarkPattern(raw: unknown): RegExp | null {
-  if (raw === undefined) return new RegExp(defaultGroupRemarkPattern);
-  if (typeof raw !== "string") throw Error("INVALID_GROUP_REMARK_PATTERN");
+export function compileRemarkPattern(raw: unknown, kind: "direct" | "group" = "group"): RegExp | null {
+  if (raw === undefined) return kind === "group" ? new RegExp(defaultGroupRemarkPattern) : null;
+  const code = kind === "group" ? "INVALID_GROUP_REMARK_PATTERN" : "INVALID_DIRECT_REMARK_PATTERN";
+  if (typeof raw !== "string") throw Error(code);
   const pattern = raw.trim();
   if (!pattern) return null;
-  if (pattern.length > 256 || /[\0\r\n]/.test(pattern)) throw Error("INVALID_GROUP_REMARK_PATTERN");
+  if (pattern.length > 256 || /[\0\r\n]/.test(pattern)) throw Error(code);
   try {
     return new RegExp(pattern);
   } catch {
-    throw Error("INVALID_GROUP_REMARK_PATTERN");
+    throw Error(code);
   }
+}
+
+export function matchesRemark(remark: string | undefined, pattern: RegExp | null): boolean {
+  return !!remark && !!pattern?.test(remark);
 }
 
 function groupRemarks(snapshot: Buffer) {
@@ -65,7 +70,6 @@ function groupRemarks(snapshot: Buffer) {
 }
 
 export class GroupRemarksReader {
-  unavailable = false;
   private previous = "";
   private groups = new Map<string, string>();
   constructor(private file?: string) {}
@@ -77,13 +81,11 @@ export class GroupRemarksReader {
       if (stamp !== this.previous) {
         this.groups = groupRemarks(stable(this.file, MAX + 40));
         this.previous = stamp;
-        this.unavailable = false;
       }
       return this.groups;
     } catch (error) {
       this.previous = "";
       this.groups = new Map();
-      this.unavailable = (error as NodeJS.ErrnoException).code !== "ENOENT";
       if (error instanceof Error && error.message === "SOURCE_CHANGED_NO_RETRY")
         throw Error("SOURCE_CHANGED_DURING_SNAPSHOT");
       return this.groups;
@@ -139,14 +141,12 @@ export function directSearchTarget(config: LocalConfig, peer: string, roomID?: s
 }
 
 export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, senderIDs: Iterable<string>, groups: ReadonlyMap<string, string>) {
-  const admitted = new Set<string>();
   const peers = new Map<string, string>();
   const senders = new Set(senderIDs);
   const senderRemarks = new Map<string, string>();
   const identities = new Map<string, { authority: string; subject: string }>();
-  const result = { admitted, senderRemarks, identities };
+  const result = { peers, senderRemarks, identities };
   for (const roomID of roomIDs) {
-    if (roomID) admitted.add(roomID);
     if (groups.has(roomID) || isSystemRoom(roomID)) continue;
     const peer = directRoomPeer(roomID, config.accountId);
     if (peer) peers.set(roomID, peer);
@@ -190,11 +190,11 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
     users?.close();
   }
 
-  for (const id of senders) {
+  for (const id of peers.values()) {
     const remark = contacts.get(id);
     if (remark?.trim()) senderRemarks.set(id, remark);
   }
-  const colleagues = [...senders].filter(id => !contacts.has(id));
+  const colleagues = [...peers.values()].filter(id => !contacts.has(id));
   if (!colleagues.length) return result;
 
   let remarks: Database | undefined;

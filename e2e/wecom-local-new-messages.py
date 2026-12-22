@@ -44,7 +44,7 @@ def main():
     presentation_fixture.write(root, target, {room:'测试联系人'}, colleague_remarks={9007199254740997:'ai.测试联系人'}, employees=(9007199254740997,))
 
     def insert(number, room, text, kind=2):
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (number, number, number, 123, room, kind, 1, 0, fixture.proto(text)))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (number, number, number, 9007199254740997, room, kind, 1, 0, fixture.proto(text)))
         db.commit()
 
     def position():

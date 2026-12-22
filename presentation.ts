@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { directRoomPeer, isGroupRoom, systemAppID } from "./content";
-import { colleagueRemarkSQL, directSearchTarget, externalRemarkSQL } from "./room-remarks";
+import { colleagueRemarkSQL, directSearchTarget, externalRemarkSQL, matchesRemark } from "./room-remarks";
 import { openDatabase, type Database } from "./sqlite";
 import type { LocalConfig } from "./source";
 
@@ -31,13 +31,15 @@ export class PresentationReader {
   private directNames?: Set<string>;
   constructor(private config: LocalConfig) {}
 
-  seed(messages: Database, position: bigint) {
+  seed(messages: Database, position: bigint, accepts: (room: string, sender: bigint | null) => boolean) {
     if (this.seeded) return;
     if (position > 0n) {
       const rows = messages.query<{ room: string; sender: bigint | null }, [bigint]>(
         "SELECT conversation_id AS room, sender_id AS sender FROM message_table WHERE message_id<=? ORDER BY message_id DESC LIMIT 5000",
       ).all(position);
-      for (const row of rows.reverse()) this.observe(row.room, row.sender);
+      for (const row of rows.reverse()) {
+        if (accepts(row.room, row.sender)) this.observe(row.room, row.sender);
+      }
     }
     this.seeded = true;
   }
@@ -65,45 +67,32 @@ export class PresentationReader {
     if (members.size > 64) members.delete(members.values().next().value!);
   }
 
-  conversationName(roomid: string, groups: ReadonlyMap<string, string>, groupRemarkPattern: RegExp | null = null) {
+  conversationName(roomid: string, groups: ReadonlyMap<string, string>, groupRemarkPattern: RegExp | null) {
     const peer = directRoomPeer(roomid, this.config.accountId);
     if (peer) return directSearchTarget(this.config, peer, roomid);
+    if (!isGroupRoom(roomid)) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
     const remark = groups.get(roomid) ?? "";
-    if (groupRemarkPattern) {
-      if (!remark || !groupRemarkPattern.test(remark)) throw Error("LOCAL_SEND_REMARK_MISSING");
-      this.read(groups, true);
-      const key = remark.toLowerCase();
-      if (!this.directNames) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
-      if (this.directNames.has(key)) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-      for (const [id, profile] of this.byRoom) {
-        if (id !== roomid && profile.searchName.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-      }
-      for (const [id, other] of groups) {
-        if (id !== roomid && other.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-      }
-      const sessions = openDatabase(path.join(this.config.dataDir, "session.db"), this.config.key);
-      try {
-        const names = sessions.query<{ id: string; name: string }>("SELECT id,name FROM conversation_table WHERE id LIKE 'R:%' AND name<>''");
-        for (const row of names.iterate()) {
-          if (row.id !== roomid && text(row.name).toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-        }
-      } finally {
-        sessions.close();
-      }
-      return remark;
+    if (!matchesRemark(remark, groupRemarkPattern)) throw Error("LOCAL_SEND_REMARK_MISSING");
+    this.read(groups, true);
+    const key = remark.toLowerCase();
+    if (!this.directNames) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
+    if (this.directNames.has(key)) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+    for (const [id, profile] of this.byRoom) {
+      if (id !== roomid && profile.searchName.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
     }
-    if (remark) return remark;
+    for (const [id, other] of groups) {
+      if (id !== roomid && other.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+    }
     const sessions = openDatabase(path.join(this.config.dataDir, "session.db"), this.config.key);
     try {
-      const row = sessions.query<{ name: string | null }, [string]>(
-        "SELECT name FROM conversation_table WHERE id=?",
-      ).get(roomid);
-      const name = text(row?.name);
-      if (name) return name;
+      const names = sessions.query<{ id: string; name: string }>("SELECT id,name FROM conversation_table WHERE id LIKE 'R:%' AND name<>''");
+      for (const row of names.iterate()) {
+        if (row.id !== roomid && text(row.name).toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+      }
     } finally {
       sessions.close();
     }
-    throw Error("LOCAL_SEND_TARGET_UNKNOWN");
+    return remark;
   }
 
   read(groups: ReadonlyMap<string, string>, checkTargets = false): Presentation[] {

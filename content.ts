@@ -179,12 +179,10 @@ export function systemAppID(room: string) {
   return /^Y:(\d+)$/.exec(room)?.[1];
 }
 
-export function conversationType(room: string, account: string): string {
-  if (isGroupRoom(room)) return "group";
-  if (isSystemRoom(room)) return "system";
-  const direct = /^S:(\d+)_(\d+)$/.exec(room);
-  if (direct && direct.slice(1).includes(account)) return "direct";
-  return "unknown";
+export function acceptsMessage(room: string, sender: bigint | null, account: string): boolean {
+  if (isGroupRoom(room) || isSystemRoom(room)) return true;
+  const peer = directRoomPeer(room, account);
+  return !!peer && !!sender && (String(sender) === account || String(sender) === peer);
 }
 
 export function isGroupRoom(room: string) {

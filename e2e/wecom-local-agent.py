@@ -38,7 +38,7 @@ def main():
  sequence=0
  def insert(text,room=chat,own=False,age=0,typ=0,sender=None,flush=True,client_id=None,extra=None):
   nonlocal sequence
-  sender = account if own else sender or {external_chat:external_peer, foreign_chat:foreign_peer}.get(room,peer)
+  sender = account if own else sender or {external_chat:external_peer, foreign_chat:foreign_peer, excluded_chat:excluded_peer}.get(room,peer)
   with lock:
    sequence+=1;id=sequence
    db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?,?,?)',(id,id,id,int(sender),room,typ,int(time.time())-age,83886080,text if isinstance(text,bytes) else base.native_proto(text),client_id,extra))

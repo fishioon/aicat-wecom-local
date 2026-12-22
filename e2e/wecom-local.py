@@ -267,7 +267,8 @@ def main():
         port = listener.getsockname()[1]
     account = '9007199254740995'
     direct_room = 'S:' + account + '_9007199254740997'
-    other_room = 'S:' + account + '_9007199254740998'
+    other_peer = 9007199254740998
+    other_room = 'S:' + account + '_' + str(other_peer)
     def room_dir(room):
         with sqlite3.connect(home / 'rooms.db') as db:
             row = db.execute('SELECT room_id FROM rooms WHERE conversation=?', (room,)).fetchone()
@@ -341,7 +342,7 @@ def main():
                 assert code == 0, ('shutdown', code)
 
     def insert(id, room, text, typ=2, flag=0, timestamp=1):
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (id, 9007199254740999, id, int(account) if flag & 2 else 9007199254740997, room, typ, timestamp, flag, proto(text)))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (id, 9007199254740999, id, int(account) if flag & 2 else int(room.rsplit('_', 1)[1]), room, typ, timestamp, flag, proto(text)))
         db.commit()
 
     def write_contacts(sender_remark):
@@ -557,7 +558,7 @@ def main():
         cached_file = root / 'Files' / month / file_md5 / file_name
         cached_file.parent.mkdir(parents=True, exist_ok=True)
         cached_file.write_bytes(file_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (16, 9007199254740999, 16, 9007199254740997, other_room, 15, 1, 0, file_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (16, 9007199254740999, 16, other_peer, other_room, 15, 1, 0, file_proto))
         db.commit()
         publish(db_path, target)
         wait(lambda: cursor() == '16', 'protobuf file reaches Room')
@@ -584,7 +585,7 @@ def main():
         cached_ext_video = root / 'Videos' / month / ext_video_md5 / (ext_video_md5 + '.mov')
         cached_ext_video.parent.mkdir(parents=True, exist_ok=True)
         cached_ext_video.write_bytes(ext_video_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (17, 9007199254741000, 17, 9007199254740997, other_room, 103, 1, 0, ext_video_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (17, 9007199254741000, 17, other_peer, other_room, 103, 1, 0, ext_video_proto))
         native_video_bytes = b'\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  native-video'
         native_video_md5 = hashlib.md5(native_video_bytes).hexdigest()
         native_video_file_id = '306902010204623060020100native-video-file-id'
@@ -598,7 +599,7 @@ def main():
         cached_native_video = root / 'Videos' / month / native_video_cache_key / (native_video_cache_key + '.mov')
         cached_native_video.parent.mkdir(parents=True, exist_ok=True)
         cached_native_video.write_bytes(native_video_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (18, 9007199254741001, 18, 9007199254740997, other_room, 23, 1, 0, native_video_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (18, 9007199254741001, 18, other_peer, other_room, 23, 1, 0, native_video_proto))
         db.commit()
         publish(db_path, target)
         wait(lambda: cursor() == '18', 'protobuf videos reach Room')
@@ -622,7 +623,7 @@ def main():
         cached_native_emotion = root / 'Emotions' / month / native_emotion_md5 / (native_emotion_md5 + '.gif')
         cached_native_emotion.parent.mkdir(parents=True, exist_ok=True)
         cached_native_emotion.write_bytes(native_emotion_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (19, 9007199254741002, 19, 9007199254740997, other_room, 29, 1, 0, native_emotion_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (19, 9007199254741002, 19, other_peer, other_room, 29, 1, 0, native_emotion_proto))
         ext_emotion_bytes = base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')
         ext_emotion_md5 = hashlib.md5(ext_emotion_bytes).hexdigest()
         ext_emotion_url = 'https://wework.qpic.cn/wwpic3az/wwwx_sample_ext_emotion/0'
@@ -639,7 +640,7 @@ def main():
         cached_ext_emotion = root / 'Emotions' / month / ext_emotion_url_md5 / (ext_emotion_url_md5 + '.gif')
         cached_ext_emotion.parent.mkdir(parents=True, exist_ok=True)
         cached_ext_emotion.write_bytes(ext_emotion_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (20, 9007199254741003, 20, 9007199254740997, other_room, 29, 1, 0, ext_emotion_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (20, 9007199254741003, 20, other_peer, other_room, 29, 1, 0, ext_emotion_proto))
         db.commit()
         publish(db_path, target)
         wait(lambda: cursor() == '20', 'protobuf emotions reach Room')
@@ -659,7 +660,7 @@ def main():
         cached_ext_hd = root / 'image-cache' / month / (ext_hd_image_md5 + '_HD') / ext_hd_image_md5
         cached_ext_hd.parent.mkdir(parents=True, exist_ok=True)
         cached_ext_hd.write_bytes(ext_hd_image_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (21, 9007199254741004, 21, 9007199254740997, other_room, 101, 1, 0, ext_hd_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (21, 9007199254741004, 21, other_peer, other_room, 101, 1, 0, ext_hd_proto))
         ext_preview_bytes = b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00ext-preview-image'
         ext_preview_orig_md5 = 'b90c4cfd5370311636817228d5c8f9ad'
         ext_preview_url = 'https://imunion.weixin.qq.com/cgi-bin/mmae-bin/tpdownloadmedia?param=ext_preview_only'
@@ -672,7 +673,7 @@ def main():
         cached_ext_preview = root / 'image-cache' / month / ext_preview_md5 / ext_preview_md5
         cached_ext_preview.parent.mkdir(parents=True, exist_ok=True)
         cached_ext_preview.write_bytes(ext_preview_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (22, 9007199254741005, 22, 9007199254740997, other_room, 101, 1, 0, ext_preview_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (22, 9007199254741005, 22, other_peer, other_room, 101, 1, 0, ext_preview_proto))
         db.commit()
         publish(db_path, target)
         wait(lambda: cursor() == '22', 'external images reach Room')
@@ -692,7 +693,7 @@ def main():
         cached_ext_file = root / 'Files' / month / ext_file_md5 / ext_file_name
         cached_ext_file.parent.mkdir(parents=True, exist_ok=True)
         cached_ext_file.write_bytes(ext_file_bytes)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (23, 9007199254741006, 23, 9007199254740997, other_room, 102, 1, 0, ext_file_proto))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)', (23, 9007199254741006, 23, other_peer, other_room, 102, 1, 0, ext_file_proto))
         db.commit()
         publish(db_path, target)
         wait(lambda: cursor() == '23', 'external file reaches Room')

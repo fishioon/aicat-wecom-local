@@ -7,7 +7,7 @@ import { Source, type LocalConfig } from "./source";
 import { Sender } from "./sender";
 import { openAccount } from "./account";
 import { identityGuard } from "./client-profile";
-import { GroupRemarksReader, compileRemarkPattern, readRoomRemarks } from "./room-remarks";
+import { GroupRemarksReader, compileRemarkPattern, readRoomRemarks, matchesRemark } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
 import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
 
@@ -42,6 +42,7 @@ let paused = false;
 let source: Source | undefined;
 let sender: Sender | undefined;
 let groupRemarks: GroupRemarksReader | undefined;
+let directRemarkPattern: RegExp | null = null;
 let groupRemarkPattern: RegExp | null = compileRemarkPattern(undefined);
 let imageCacheDirectory: string | undefined;
 let fileCacheDirectory: string | undefined;
@@ -181,12 +182,12 @@ async function pollOnce(rawCursor: string) {
   verifyAccount();
   const groups = groupRemarks.read();
   const position = rawCursor ? (validPosition(rawCursor) ? rawCursor : (() => { throw Error("INVALID_CURSOR"); })()) : source.latestCursor().position;
-  const { rows } = source.poll({ position }, groups);
+  const { rows } = source.poll({ position }, groups, groupRemarkPattern);
   if (!rows.length) {
     return { cursor: position, messages: [] as Record<string, unknown>[] };
   }
   const accountId = local.accountId;
-  const { admitted, identities } = readRoomRemarks(
+  const { peers, senderRemarks, identities } = readRoomRemarks(
     local,
     rows.flatMap(({ message }) => (message ? [message.roomid] : [])),
     rows.flatMap(({ message }) => (message?.from && message.from !== accountId ? [message.from] : [])),
@@ -197,7 +198,8 @@ async function pollOnce(rawCursor: string) {
   let bytes = 0;
   for (const row of rows) {
     const message = row.message;
-    if (!message || !admitted.has(message.roomid)) {
+    const peer = message && peers.get(message.roomid);
+    if (!message || (directRemarkPattern && peer && !matchesRemark(senderRemarks.get(peer), directRemarkPattern))) {
       next = row.cursor.position;
       continue;
     }
@@ -335,8 +337,10 @@ async function api(request: Request, url: URL) {
     const body = (await request.json().catch(() => ({}))) as { username?: string; config?: Record<string, unknown> };
     const username = typeof body.username === "string" ? body.username.trim() : "";
     if (username !== FIXED_USERNAME) return fail("INVALID_REQUEST", 400);
+    const nextDirect = compileRemarkPattern(body.config?.direct_remark_pattern, "direct");
     const nextPattern = compileRemarkPattern(body.config?.group_remark_pattern);
     await ensureConnected();
+    directRemarkPattern = nextDirect;
     groupRemarkPattern = nextPattern;
     sessionToken ??= Buffer.from(randomBytes(24).toString("hex"));
     return json({
@@ -368,7 +372,8 @@ async function api(request: Request, url: URL) {
     checkSessionAuth(request);
     const roomid = url.searchParams.get("roomid") ?? "";
     if (!roomid || !source || !groupRemarks) return fail("INVALID_REQUEST", 400);
-    const { presentations } = source.poll({ position: source.latestCursor().position }, groupRemarks.read());
+    const groups = groupRemarks.read();
+    const { presentations } = source.poll({ position: source.latestCursor().position }, groups, groupRemarkPattern);
     const found = presentations?.find((p) => p.roomid === roomid);
     if (!found) return fail("ROOM_NOT_FOUND", 404);
     const members = Object.entries(found.members ?? {}).map(([id, m]) => ({
@@ -441,6 +446,7 @@ const server = Bun.serve({
         e instanceof SyntaxError ||
         code === "INVALID_REQUEST" ||
         code === "INVALID_CURSOR" ||
+        code === "INVALID_DIRECT_REMARK_PATTERN" ||
         code === "INVALID_GROUP_REMARK_PATTERN" ||
         code === "LOCAL_SEND_REMARK_MISSING" ||
         code === "LOCAL_SEND_EMAIL_MISSING" ||

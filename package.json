@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -38,15 +38,29 @@
     },
     "fields": [
       {
+        "key": "direct_remark_pattern",
+        "section": "消息同步",
+        "label": "私聊备注正则",
+        "type": "string",
+        "required": false,
+        "hint": {
+          "zh-Hans": "留空同步全部私聊。填写后仅同步对方备注匹配正则的私聊。",
+          "en": "Leave blank to sync all direct chats. Otherwise only matching contact remarks are included."
+        },
+        "input": "regex"
+      },
+      {
         "key": "group_remark_pattern",
+        "section": "消息同步",
         "label": "群聊备注正则",
         "type": "string",
         "required": false,
-        "placeholder": "^ai\\.",
+        "defaultValue": "^ai\\.",
         "hint": {
-          "zh-Hans": "配置正则时，群聊备注须命中正则才允许发送；留空则按群备注或群名发送。默认 ^ai\\.",
-          "en": "When set, a group remark must match this regex to allow sending; leave empty to use the group remark or group name. Defaults to ^ai\\."
-        }
+          "zh-Hans": "只匹配本人设置的群备注。清空后停止同步和发送群消息。",
+          "en": "Matches your private group remark. Clear to stop syncing and sending group messages."
+        },
+        "input": "regex"
       }
     ],
     "statusMessages": {
@@ -92,8 +106,9 @@
         "TRANSPORT_TIMEOUT_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
         "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。",
         "SETUP": "先在本机登录企业微信，再启用插件。若系统询问，请允许访问企业微信的本地文件。",
+        "INVALID_DIRECT_REMARK_PATTERN": "私聊备注正则无效，请检查后重试。",
         "INVALID_GROUP_REMARK_PATTERN": "群聊备注正则无效，请检查后重试。",
-        "CONNECTED": "所有私聊和群聊均会同步到 Room。发送私聊时，内部联系人使用企业邮箱，外部联系人优先使用备注或展示名；发送群聊时，默认要求群备注命中 ^ai\\.（可在配置中修改或留空）。"
+        "CONNECTED": "已连接。私聊和群聊按「消息同步」中的备注正则筛选。"
       },
       "en": {
         "LOCAL_GROUP_REMARKS_UNAVAILABLE": "Cannot read WeCom group remarks. Retrying shortly.",
@@ -137,8 +152,9 @@
         "TRANSPORT_TIMEOUT_NO_RETRY": "Setup timed out. Check your network and try again.",
         "INVALID_BASE64_KEY": "The saved credentials are invalid. Check the account signed in to WeCom.",
         "SETUP": "Sign in to WeCom on this computer, then enable the plugin. Allow access to WeCom files if prompted.",
+        "INVALID_DIRECT_REMARK_PATTERN": "The direct chat remark regular expression is invalid.",
         "INVALID_GROUP_REMARK_PATTERN": "The group remark regular expression is invalid.",
-        "CONNECTED": "All direct chats and groups sync to Rooms. Direct replies use work email for colleagues and remark or display name for external contacts; group replies require remarks matching ^ai\\. by default (configurable or leave empty)."
+        "CONNECTED": "Connected. Chats are filtered by the configured remark patterns."
       }
     }
   },

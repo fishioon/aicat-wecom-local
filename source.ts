@@ -3,7 +3,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
-import { isGroupRoom, messageBody, replyClientID } from "./content";
+import { matchesRemark } from "./room-remarks";
+import { acceptsMessage, isGroupRoom, messageBody, replyClientID } from "./content";
 
 export type LocalConfig = {
   accountId: string;
@@ -122,12 +123,16 @@ export class Source {
       next?.close();
     }
   }
-  poll(cursor: Position, groups: ReadonlyMap<string, string>) {
-    const rows = this.updates(cursor, groups);
+  poll(cursor: Position, groups: ReadonlyMap<string, string>, pattern: RegExp | null) {
+    const rows = this.updates(cursor, (room, sender) =>
+      isGroupRoom(room)
+        ? matchesRemark(groups.get(room), pattern)
+        : acceptsMessage(room, sender, this.config.accountId),
+    );
     return { rows, presentations: this.presentation.read(groups) };
   }
 
-  updates(cursor: Position, groups: ReadonlyMap<string, string>) {
+  private updates(cursor: Position, accepts: (room: string, sender: bigint | null) => boolean) {
     this.refresh();
     if (
       !/^(0|[1-9][0-9]*)$/.test(cursor.position) ||
@@ -137,7 +142,7 @@ export class Source {
     this.db!.exec("BEGIN");
     try {
       const position = BigInt(cursor.position);
-      this.presentation.seed(this.db!, position);
+      this.presentation.seed(this.db!, position, accepts);
       const extra = this.hasReplyColumns ? "CAST(extra_content AS BLOB)" : "NULL";
       const rows = this.db!.query(
         `SELECT message_id,server_id,sequence,sender_id,conversation_id,content_type,send_time,flag,content,${extra} AS extra_content FROM message_table WHERE message_id>? ORDER BY message_id LIMIT 500`,
@@ -147,8 +152,7 @@ export class Source {
       for (const row of rows) {
         if (row.message_id <= position) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
         const next = { position: String(row.message_id) };
-        if (!row.conversation_id) {
-          this.presentation.observe(row.conversation_id, null);
+        if (!accepts(row.conversation_id, row.sender_id)) {
           result.push({ cursor: next });
           continue;
         }
@@ -206,7 +210,7 @@ export class Source {
     if (parents.length === 1) return `wecom-local:${parents[0].message_id}`;
   }
 
-  conversationName(roomid: string, groups: ReadonlyMap<string, string>, groupRemarkPattern: RegExp | null = null) {
+  conversationName(roomid: string, groups: ReadonlyMap<string, string>, groupRemarkPattern: RegExp | null) {
     this.refresh();
     return this.presentation.conversationName(roomid, groups, groupRemarkPattern);
   }
@@ -220,9 +224,9 @@ export class Source {
     if (!match || BigInt(match[1]) > 9223372036854775807n) return;
     this.refresh();
     const row = this.db!.query(
-      "SELECT message_id,conversation_id,send_time,content_type,content FROM message_table WHERE message_id=?",
+      "SELECT message_id,conversation_id,sender_id,send_time,content_type,content FROM message_table WHERE message_id=?",
     ).get(BigInt(match[1])) as Row | null;
-    if (!row?.conversation_id || row.content.length > 8 << 20) return;
+    if (!row || !acceptsMessage(row.conversation_id, row.sender_id, this.config.accountId) || row.content.length > 8 << 20) return;
     const millis = Number(row.send_time * 1000n);
     const parsed = messageBody(Number(row.content_type), Buffer.from(row.content), { millis, depth: 0 });
     for (const { msgtype, body } of mediaFields({ msgtype: parsed.type, ...parsed.fields })) {
