@@ -26,7 +26,7 @@ npm pack --ignore-scripts
 
 发布包自带 macOS 通用动态库和 Windows x64、ARM64 动态库。运行 `python3 scripts/build-sqlite3mc.py` 构建 macOS 版本。安装 Zig 后，加 `--target win32-x64` 或 `--target win32-arm64` 构建对应的 Windows 版本。三个目标使用同一份校验过的 SQLite3MC 源码和相同的加密选项。
 
-插件声明固定 username 为 `local`。启用时通过 Channel API v1 的 `connect` 核对当前企业微信身份，返回平台账号 `me.id`。初始化结果保存在账号运行目录。切换企业或账号时会停止收发，恢复原账号后再启用。
+插件声明固定 username 为 `local`。启用时通过 Channel API v1 的 `connect` 核对当前企业微信身份，返回平台账号 `account_id`。初始化结果保存在账号运行目录。切换企业或账号时会停止收发，恢复原账号后再启用。
 
 消息完整性、嵌套附件与未解析内容的处理见[消息完整性](docs/message-completeness.md)。本轮仅影响新收到的消息，不迁移历史记录。
 

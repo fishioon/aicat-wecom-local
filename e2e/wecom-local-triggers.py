@@ -60,7 +60,7 @@ def main():
  def turns():return base.fixture.agent_inputs(lines(root/'codex-trace.jsonl')[offset:])
  def contexts():return [x for f in home.glob('rooms/*/context/messages.log') for x in lines(f)]
  def cursor():
-  f=state/'cursor.json';return int(json.loads(f.read_text())['cursor']) if f.exists() else -1
+  return int(base.fixture.saved_cursor(home) or -1)
  def completed(id):return any(t['message']=='wecom-local:'+id and t['status']=='completed' for t in turns())
  def wait(fn,label,seconds=25):
   deadline=time.monotonic()+seconds

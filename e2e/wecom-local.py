@@ -132,14 +132,14 @@ def fixture_env(root, target, account='9007199254740995'):
 
 
 def account_state(home):
-    return home / 'state/channels/wecom-local' / hashlib.sha256(b'local').hexdigest()
+    return home / 'state/channels/wecom-local' / hashlib.sha256(b'9007199254740995').hexdigest()
 
 
 def write_config(home, port, target, enabled=True, codex=None, account='9007199254740995'):
     value={'gateway':{'addr':'127.0.0.1:'+str(port)},'systemProxy':{'enabled':False},'extensions':{'traffic':{'enabled':False},'wecom-local':{'enabled':False}}}
     if enabled and not (account_state(home)/'account.json').exists():
         write_credentials(home, account=account, target=target)
-    key='ch-'+hashlib.sha256(b'wecom-local\0local').hexdigest()
+    key='wecom-local:local'
     value['extensions'][key]={'enabled':enabled,'channel':{'channel_id':'wecom-local','username':'local'}}
     value['roomDefaults']={'automatic':False}
     if codex:
@@ -230,9 +230,22 @@ def mcp_call(home, port, name, arguments, token=None):
 
 
 def seed_cursor(home, target, account='9007199254740995', position='0', baseline=None):
-    slot=account_state(home)
-    slot.mkdir(parents=True,exist_ok=True)
-    (slot/'cursor.json').write_text(json.dumps({'cursor':str(position)}))
+    with sqlite3.connect(home / 'rooms.db') as db:
+        db.execute("""create table if not exists channel_accounts (
+          channel_id text not null, username text, account_id text not null,
+          cursor text not null default '', icon text not null default '',
+          primary key(channel_id,account_id), unique(channel_id,username))""")
+        db.execute("""insert into channel_accounts(channel_id,username,account_id,cursor)
+          values('wecom-local','local',?,?) on conflict(channel_id,account_id)
+          do update set cursor=excluded.cursor""",(account,str(position)))
+
+
+def saved_cursor(home):
+    if not (home / 'rooms.db').exists():
+        return None
+    with sqlite3.connect(home / 'rooms.db') as db:
+        row = db.execute("select cursor from channel_accounts where channel_id='wecom-local' and username='local'").fetchone()
+        return row[0] if row and row[0] else None
 
 
 def main():
@@ -290,8 +303,7 @@ def main():
         return lines(room_dir(room) / 'context/messages.log')
 
     def cursor():
-        file = account_state(home) / 'cursor.json'
-        return json.loads(file.read_text()).get('cursor') if file.exists() else None
+        return saved_cursor(home)
 
     def wait(predicate, description, seconds=25):
         deadline = time.monotonic() + seconds
@@ -353,7 +365,7 @@ def main():
         config(False, target)
         start()
         time.sleep(1.2)
-        check('disabled extension does not open local host or create Rooms', process.poll() is None and not (account_state(home) / 'cursor.json').exists() and not (home / 'rooms').exists())
+        check('disabled extension does not open local host or create Rooms', process.poll() is None and saved_cursor(home) is None and not (home / 'rooms').exists())
         stop()
         config()
         seed_cursor(home,target,account)

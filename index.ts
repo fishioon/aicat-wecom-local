@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,9 +10,8 @@ import { identityGuard } from "./client-profile";
 import { GroupRemarksReader, readRoomRemarks } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
 import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
-import { SelfProfileReader } from "./self-profile";
 
-const stateDir = process.env.AICAT_STATE_DIR || path.join(os.tmpdir(), "aicat-wecom-local");
+const root = process.env.AICAT_STATE_DIR || path.join(os.tmpdir(), "aicat-wecom-local");
 const token = process.env.AICAT_TOKEN || "";
 const portFile = process.env.AICAT_PORT_FILE || "";
 const userHome = process.env.AICAT_USER_HOME || os.homedir();
@@ -32,8 +31,8 @@ function validPosition(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
-const accountFile = path.join(stateDir, "account.json");
-const uploadsDir = path.join(stateDir, "uploads");
+let stateDir: string;
+const directory = (id: string) => path.join(root, createHash("sha256").update(id).digest("hex"));
 const uploadedMedia = new Map<string, { file: string; dir: string; createdAt: number }>();
 const recentRequests = new Map<string, number>();
 
@@ -42,7 +41,6 @@ let checkIdentity: ReturnType<typeof identityGuard> | undefined;
 let paused = false;
 let source: Source | undefined;
 let sender: Sender | undefined;
-let selfProfile: SelfProfileReader | undefined;
 let groupRemarks: GroupRemarksReader | undefined;
 let imageCacheDirectory: string | undefined;
 let fileCacheDirectory: string | undefined;
@@ -54,7 +52,9 @@ let sendQueue = Promise.resolve();
 let pendingSends = 0;
 const mediaLookups = new Map<string, { ready: Promise<boolean>; callers: number }>();
 
-function readSavedConfig(): Partial<LocalConfig> {
+function readSavedConfig(id: string): Partial<LocalConfig> {
+  const current = path.join(directory(id), "account.json");
+  const accountFile = fs.existsSync(current) ? current : path.join(directory(FIXED_USERNAME), "account.json");
   try {
     if (fs.existsSync(accountFile)) {
       return JSON.parse(fs.readFileSync(accountFile, "utf8")) as Partial<LocalConfig>;
@@ -65,6 +65,7 @@ function readSavedConfig(): Partial<LocalConfig> {
 
 function saveConfig(cfg: LocalConfig) {
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const accountFile = path.join(stateDir, "account.json");
   const temp = accountFile + ".next";
   fs.writeFileSync(temp, JSON.stringify(cfg), { mode: 0o600 });
   fs.renameSync(temp, accountFile);
@@ -128,13 +129,12 @@ async function ensureConnected() {
     return;
   }
   paused = false;
-  const saved = readSavedConfig();
-  const { profile, configuration } = await openAccount(saved, userHome, initializerPath, true);
+  const { profile, configuration } = await openAccount(readSavedConfig, userHome, initializerPath, true);
   const active = profile.identity;
   checkIdentity = active ? identityGuard(active) : undefined;
   local = configuration;
+  stateDir = directory(local.accountId);
   saveConfig(configuration);
-  selfProfile = new SelfProfileReader(local);
   groupRemarks = new GroupRemarksReader(profile.conversationSnapshot);
   if (typeof profile.imageCacheDirectory === "string" && path.isAbsolute(profile.imageCacheDirectory)) {
     imageCacheDirectory = profile.imageCacheDirectory;
@@ -336,15 +336,6 @@ async function api(request: Request, url: URL) {
     const username = typeof body.username === "string" ? body.username.trim() : "";
     if (username !== FIXED_USERNAME) return fail("INVALID_REQUEST", 400);
     await ensureConnected();
-    let name = "";
-    let avatar = "";
-    try {
-      const p = selfProfile?.read();
-      if (p) {
-        name = p.name;
-        avatar = p.avatar;
-      }
-    } catch {}
     sessionToken ??= Buffer.from(randomBytes(24).toString("hex"));
     return json({
       channel_id: "wecom-local",
@@ -352,7 +343,7 @@ async function api(request: Request, url: URL) {
       name: "企业微信客户端",
       token: sessionToken.toString(),
       capabilities: ["rooms", "send", "media"],
-      me: { id: local!.accountId, ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) },
+      account_id: local!.accountId,
     });
   }
 
@@ -400,7 +391,7 @@ async function api(request: Request, url: URL) {
     if (data.byteLength === 0 || data.byteLength > maxFile) return fail("INVALID_REQUEST", 400);
     const filename = parseUploadFilename(request.headers.get("content-disposition"));
     const mediaID = "up_" + randomBytes(12).toString("hex");
-    const dir = path.join(uploadsDir, mediaID);
+    const dir = path.join(stateDir, "uploads", mediaID);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const target = path.join(dir, filename);
     await Bun.write(target, data);

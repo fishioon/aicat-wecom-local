@@ -34,7 +34,7 @@ function publicError(error: unknown, stage: string): Error {
 }
 
 export async function openAccount(
-  previous: Partial<LocalConfig>, userHome: string, initializer: string | undefined, userInitiated: boolean,
+  readSaved: (accountId: string) => Partial<LocalConfig>, userHome: string, initializer: string | undefined, userInitiated: boolean,
 ): Promise<{ profile: Profile; configuration: LocalConfig }> {
   let stage = "LOCAL_PROFILE";
   const onStage = (value: string) => { stage = value; };
@@ -44,6 +44,7 @@ export async function openAccount(
     if (typeof profile.accountId !== "string" || !profile.accountId ||
         typeof profile.dataDir !== "string" || !path.isAbsolute(profile.dataDir)) throw Error("INVALID_LOCAL_PROFILE");
     const dataDir = path.normalize(profile.dataDir);
+    const previous = readSaved(profile.accountId);
     const bound = previous.accountId === profile.accountId && !!previous.dataDir && path.relative(dataDir, previous.dataDir) === "";
     const identity = profile.identity;
     let key = previous.key;

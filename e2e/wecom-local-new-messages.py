@@ -31,7 +31,6 @@ def main():
     binary = Path(args.binary).resolve()
     account = '9007199254740995'
     room = 'S:' + account + '_9007199254740997'
-    cursor_file = fixture.account_state(home) / 'cursor.json'
     report = {'passed': False, 'checks': [], 'binarySHA256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'command': ['python3', __file__, '--binary', str(binary), '--output', str(root)]}
     process, run = None, 0
     db_path = root / 'plain.db'
@@ -49,7 +48,7 @@ def main():
         db.commit()
 
     def position():
-        return json.loads(cursor_file.read_text())['cursor'] if cursor_file.exists() else None
+        return fixture.saved_cursor(home)
 
     def messages():
         return [json.loads(line) for file in home.glob('rooms/*/context/messages.log') for line in file.read_text().splitlines()]

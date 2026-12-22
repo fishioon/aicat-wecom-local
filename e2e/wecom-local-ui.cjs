@@ -117,9 +117,11 @@ async function main() {
     await page.locator("#directory-extension-wecom-local").click();
     await page.locator("#extension-install").click();
     await wait(async()=> (await rpc("State")).extensions.find(x=>x.id==="wecom-local").installed);
-    const slot = path.join(home, "state/channels/wecom-local", createHash("sha256").update("local").digest("hex"));
+    const slot = path.join(home, "state/channels/wecom-local", createHash("sha256").update(accountId).digest("hex"));
     const credentialFile = path.join(slot, "account.json");
-    const cursorFile = path.join(slot, "cursor.json");
+    const { DatabaseSync } = require("node:sqlite");
+    const cursorDB = new DatabaseSync(path.join(home, "rooms.db"));
+    const cursor = () => cursorDB.prepare("select cursor from channel_accounts where channel_id='wecom-local' and account_id=?").get(accountId)?.cursor;
     const detail = page.locator(".extension-detail");
     const toggle = detail.locator('button[id^="feature-"]');
     await toggle.waitFor();
@@ -127,7 +129,7 @@ async function main() {
     const {id} = await rpc("ConfigureMessageChannel", ["wecom-local", {values:{}}]);
     const channel = async () => (await rpc("State")).messageChannels[id];
     const enable = on => rpc("SetExtensionEnabled", [id, on]);
-    await detail.locator("#feature-" + id).waitFor();
+    await detail.locator(`[id="feature-${id}"]`).waitFor();
     report.checks.push("installed package binds a local account without a credential form");
     const incompatible = "企业微信版本不适配，请升级到最新的企业微信。";
     const failures = {
@@ -188,7 +190,7 @@ async function main() {
     await wait(async () => !(await rpc("State")).extensions.find(x => x.id === id).enabling);
     report.checks.push("a missing login leaves the channel waiting and can be cancelled without saving credentials");
     fs.mkdirSync(slot, {recursive:true});
-    fs.writeFileSync(cursorFile, JSON.stringify({cursor:"0"}));
+    cursorDB.prepare("insert into channel_accounts(channel_id,username,account_id,cursor) values('wecom-local','local',?,'0')").run(accountId);
     fs.writeFileSync(modeFile,"permission-denied");
     const before=calls();await toggle.click();
     await detail.locator("#open-files-and-folders").click();
@@ -286,7 +288,7 @@ async function main() {
     const selector = path.join(root,"profile-home/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/setting.json");
     const original = fs.readFileSync(selector);
     const beforeSwitch = scriptCalls();
-    const savedCursor = fs.readFileSync(cursorFile, "utf8");
+    const savedCursor = cursor();
     fs.writeFileSync(modeFile, "switched");
     fs.writeFileSync(selector, JSON.stringify({CurrentProfile:"b".repeat(32)}));
     const changed = "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED";
@@ -304,7 +306,7 @@ async function main() {
     assert.equal(afterSwitch.status, 200);
     assert(blocked.result.isError || ["failed","unknown"].includes(blocked.result.structuredContent?.status));
     assert.equal(scriptCalls(), beforeSwitch);
-    assert.equal(fs.readFileSync(cursorFile,"utf8"), savedCursor);
+    assert.equal(cursor(), savedCursor);
     fs.writeFileSync(modeFile, "compressed");
     fs.writeFileSync(selector, original);
     await wait(async () => (await channel()).phase === "connected");

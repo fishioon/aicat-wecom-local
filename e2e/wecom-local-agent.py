@@ -64,8 +64,8 @@ def main():
   raise AssertionError('missing Agent message '+id)
  def turns():return fixture.agent_inputs(trace()[offset:])
  def cursor():
-  file=fixture.account_state(home)/'cursor.json'
-  return {'position':json.loads(file.read_text())['cursor']} if file.exists() else {}
+  value=fixture.saved_cursor(home)
+  return {'position':value} if value else {}
  def wait(fn,label,seconds=25):
   deadline=time.monotonic()+seconds
   while time.monotonic()<deadline:

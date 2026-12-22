@@ -91,8 +91,7 @@ def main():
     def submitted():
         return [json.loads(line) for line in requests.read_text().splitlines()] if requests.exists() else []
     def cursor():
-        file=fixture.account_state(home)/'cursor.json'
-        return int(json.loads(file.read_text())['cursor']) if file.exists() else 0
+        return int(fixture.saved_cursor(home) or 0)
     def sent_log():
         return fixture.runtime_events(home/'logs/aicat.log','room message sent')
     def wait(fn, description, timeout=30):
