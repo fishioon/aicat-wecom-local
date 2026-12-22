@@ -147,7 +147,7 @@ export class Source {
       for (const row of rows) {
         if (row.message_id <= position) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
         const next = { position: String(row.message_id) };
-        if (!row.conversation_id || (isGroupRoom(row.conversation_id) && !groups.has(row.conversation_id))) {
+        if (!row.conversation_id) {
           this.presentation.observe(row.conversation_id, null);
           result.push({ cursor: next });
           continue;
@@ -206,9 +206,9 @@ export class Source {
     if (parents.length === 1) return `wecom-local:${parents[0].message_id}`;
   }
 
-  conversationName(roomid: string, groups: ReadonlyMap<string, string>) {
+  conversationName(roomid: string, groups: ReadonlyMap<string, string>, groupRemarkPattern: RegExp | null = null) {
     this.refresh();
-    return this.presentation.conversationName(roomid, groups);
+    return this.presentation.conversationName(roomid, groups, groupRemarkPattern);
   }
 
   latestCursor(): Position {

@@ -146,30 +146,31 @@ def main():
         check('authenticated messages_send runs the script once with the mailbox resolved by the plugin and returns a sent receipt',result['status']=='sent' and submitted()==[{'searchName':email,'text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
         check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room_id']==room_id and e['status']=='sent' for e in sent_log()))
         skipped = insert('old group message',room=group_room,sender_id=peer)
-        wait(lambda:cursor()==next_id-1,'ignored unnamed group')
-        check('unmarked groups advance the cursor without creating a Room or importing history',
-              not fixture.room_of(port,group_room) and not any(m['msgid']==skipped for m in contexts()))
+        wait(lambda:fixture.room_of(port,group_room) and cursor()==next_id-1,'admitted unnamed group')
+        group_id=fixture.room_of(port,group_room)['id']
+        check('unmarked groups sync messages into a Room but block outbound sends under default regex',
+              any(m['msgid']==skipped for m in contexts()) and blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
         again=send('MCP reply 中文\n第二行')
         check('a group whose only sender is the employee does not block a private reply',
               again.get('status')=='sent' and len(submitted())==2 and submitted()[1]==submitted()[0])
         check('each messages_send call sends exactly once without request deduplication',again['status']=='sent' and again['id']!=result['id'] and len(submitted())==2)
         write_contacts('ai.临时可接入',group_name='ai.唯一测试会话')
-        presentation_fixture.snapshot(root, {group_room:'AI.invalid', 'R:101':'ai.', 'R:102':' ai.marked', 'R:103':'ai.  '})
-        for room in (group_room, 'R:101', 'R:102', 'R:103'):
+        presentation_fixture.snapshot(root, {group_room:'AI.invalid', 'R:101':' ai.marked'})
+        for room in (group_room, 'R:101'):
             insert('invalid remark',room=room,sender_id=peer)
-        wait(lambda:cursor()==next_id-1,'ignored public name and invalid remarks')
-        check('an ai. public name, uppercase prefix, leading space and empty suffix grant no access',
-              not any(m['roomid'].startswith('R:') for m in contexts()) and not fixture.room_of(port,group_room))
+        wait(lambda:cursor()==next_id-1,'non-matching group remarks synced')
+        check('uppercase prefix and leading space remarks sync into Rooms but block sends under default ^ai\\. regex',
+              blocked(group_id,'LOCAL_SEND_REMARK_MISSING') and blocked(fixture.room_of(port,'R:101')['id'],'LOCAL_SEND_REMARK_MISSING'))
         write_contacts('ai.临时可接入',group_name='ai.唯一测试会话',work_emails={})
         check('the missing email error takes precedence even when another chat has the same title',
               blocked(room_id,'LOCAL_SEND_EMAIL_MISSING'))
         write_contacts('ai.临时可接入')
         presentation_fixture.snapshot(root, {group_room:'ai.claws'})
         allowed=insert('marked group message',room=group_room,sender_id=peer)
-        wait(lambda:(fixture.room_of(port,group_room) or {}).get('displayName')=='ai.claws' and cursor()==next_id-1,'private group remark')
-        group_id=fixture.room_of(port,group_room)['id']
-        check('an unnamed group uses its private remark and does not replay skipped messages',
-              [m['msgid'] for m in contexts() if m['roomid']==group_room]==[allowed])
+        wait(lambda:cursor()==next_id-1,'private group remark')
+        check('a group with a matching remark keeps prior history and sends with the matching remark',
+              any(m['msgid']==allowed for m in contexts()) and fixture.room_of(port,group_room)['id']==group_id
+              and send('matched group reply',room=group_id)['status']=='sent' and submitted()[-1]=={'searchName':'ai.claws','text':'matched group reply'})
         presentation_fixture.snapshot(root, {group_room:'ai.唯一测试会话'})
         check('a private group remark identical to a contact name blocks the ambiguous group send',
               blocked(group_id,'LOCAL_SEND_TARGET_AMBIGUOUS'))
@@ -182,7 +183,7 @@ def main():
         row=next(m for m in contexts() if m['msgid']==echo)
         check('later DB echo enters the Room as a self platform message from the bound account',row['from']=='9007199254740995')
         stop();start()
-        check('restart does not repeat prior sends',len(submitted())==2)
+        check('restart does not repeat prior sends',len(submitted())==3)
         check('reply to an unnamed group searches its full private remark',
               send('group reply',room=group_id)['status']=='sent' and submitted()[-1]=={'searchName':'ai.claws','text':'group reply'})
         presentation_fixture.snapshot(root, {group_room:'ai.改名'})
@@ -192,15 +193,15 @@ def main():
         snapshot=root/'conv_snapshot'
         snapshot.write_bytes(snapshot.read_bytes()[:4]+b'0'*32+snapshot.read_bytes()[36:])
         check('corrupt snapshot cannot reuse an old group target and does not block private replies',
-              blocked(group_id,'LOCAL_SEND_TARGET_UNKNOWN') and send('private during snapshot error')['status']=='sent')
+              blocked(group_id,'LOCAL_SEND_REMARK_MISSING') and send('private during snapshot error')['status']=='sent')
         snapshot.unlink()
-        check('missing snapshot cannot authorize a group',blocked(group_id,'LOCAL_SEND_TARGET_UNKNOWN'))
+        check('missing snapshot cannot authorize a group',blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
         presentation_fixture.snapshot(root, {})
-        check('removal immediately blocks sends from a previously admitted room',blocked(group_id,'LOCAL_SEND_TARGET_UNKNOWN'))
-        insert('removed group message',room=group_room,sender_id=peer)
-        wait(lambda:cursor()==next_id-1,'removed group skipped')
-        check('revocation retains only the previous group history',
-              [m['msgid'] for m in contexts() if m['roomid']==group_room]==[allowed])
+        check('removal immediately blocks sends from a previously admitted room',blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
+        after_remove=insert('removed group message',room=group_room,sender_id=peer)
+        wait(lambda:cursor()==next_id-1,'removed group synced')
+        check('removing a group remark still syncs incoming messages while blocking outbound sends',
+              any(m['msgid']==after_remove for m in contexts()) and blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
         write_contacts('ai.临时可接入',group_name='ai.唯一测试会话',work_emails={peer:[email]})
         presentation_fixture.snapshot(root, {group_room:'ai.唯一测试会话'})
         check('a private reply uses the full employee mailbox despite a matching group name, without making the group target safe',
@@ -246,9 +247,19 @@ def main():
               send('internal')['status']=='sent' and submitted()[-1]['searchName']==email)
         check('an external reply reads the current remark using the unchanged original room ID',
               send('external',room=external_id)['status']=='sent' and submitted()[-1]['searchName']=='ai.唯一测试会话')
+        write_contacts('普通备注好友')
+        check('an external reply uses a plain non-ai remark when set',
+              send('plain remark',room=external_id)['status']=='sent' and submitted()[-1]['searchName']=='普通备注好友')
+        presentation_fixture.write(root, target, {test_room:'唯一测试会话', group_room:'', unnamed_room:'', 'MAIL':'企业邮箱', 'Y:10115':'对外收款'},
+                                   colleague_remarks={peer:'ai.唯一测试会话'},
+                                   employees=(peer,coworker), work_emails={peer:[email]},
+                                   extra_names={coworker:'未建会话同事', 9007199254740998:'无备注新好友'},
+                                   external_remarks={9007199254740998: ('', '')})
+        check('an external reply without any remark falls back to the contact display name',
+              send('no remark',room=external_id)['status']=='sent' and submitted()[-1]['searchName']=='无备注新好友')
         write_contacts()
-        check('removed external remark is logged and never falls back to a name',
-              blocked(external_id,'LOCAL_SEND_REMARK_MISSING'))
+        check('an external reply without remark or name is blocked before executing scripts',
+              blocked(external_id,'LOCAL_SEND_TARGET_UNKNOWN'))
         insert('',room='MAIL',typ=10,raw=b'\x0a\x17noreply@example.invalid\x1a\x0c\xe8\xb4\xa6\xe6\x88\xb7\xe9\xaa\x8c\xe8\xaf\x81')
         insert('',room='Y:10115',typ=539,raw=b'\x18\x64\x72\x16\xe6\x94\xb6\xe6\xac\xbe\xe9\x80\x9a\xe7\x9f\xa5\xef\xbc\x9a1.00\xe5\x85\x83')
         insert('',room='Y:10291',typ=539,raw=b'\x72\x07Receipt')

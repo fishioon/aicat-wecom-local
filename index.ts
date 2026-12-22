@@ -7,7 +7,7 @@ import { Source, type LocalConfig } from "./source";
 import { Sender } from "./sender";
 import { openAccount } from "./account";
 import { identityGuard } from "./client-profile";
-import { GroupRemarksReader, readRoomRemarks } from "./room-remarks";
+import { GroupRemarksReader, compileRemarkPattern, readRoomRemarks } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
 import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
 
@@ -42,6 +42,7 @@ let paused = false;
 let source: Source | undefined;
 let sender: Sender | undefined;
 let groupRemarks: GroupRemarksReader | undefined;
+let groupRemarkPattern: RegExp | null = compileRemarkPattern(undefined);
 let imageCacheDirectory: string | undefined;
 let fileCacheDirectory: string | undefined;
 let videoCacheDirectory: string | undefined;
@@ -155,7 +156,7 @@ async function ensureConnected() {
   source = new Source(local);
   sender?.close();
   sender = new Sender(
-    (roomid) => source?.conversationName(roomid, groupRemarks?.read() ?? new Map()) ?? "",
+    (roomid) => source?.conversationName(roomid, groupRemarks?.read() ?? new Map(), groupRemarkPattern) ?? "",
     sendScriptPath,
     verifyAccount,
     pauseAccount,
@@ -276,8 +277,7 @@ async function handleGetMedia(reference: string, signal: AbortSignal) {
           : isEmotion
             ? emotionCacheDirectory
             : imageCacheDirectory;
-  const allowed = () => !isGroupRoom(roomid) || groupRemarks!.read().has(roomid);
-  if (!cache || !allowed()) return fail("MEDIA_UNAVAILABLE", 404);
+  if (!cache) return fail("MEDIA_UNAVAILABLE", 404);
 
   const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
   const waitFor = isFile ? waitForFile : isEmotion ? waitForEmotion : waitForImage;
@@ -299,7 +299,7 @@ async function handleGetMedia(reference: string, signal: AbortSignal) {
       }
       lookup.callers++;
       try {
-        if ((await lookup.ready) && !paused && allowed()) {
+        if ((await lookup.ready) && !paused) {
           verifyAccount();
           staged = await stage(cache, mediaID, tmp);
           verifyAccount();
@@ -332,10 +332,12 @@ async function api(request: Request, url: URL) {
     if (!expectedAuth || auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) {
       return fail("SERVICE_UNAUTHORIZED", 401);
     }
-    const body = (await request.json().catch(() => ({}))) as { username?: string };
+    const body = (await request.json().catch(() => ({}))) as { username?: string; config?: Record<string, unknown> };
     const username = typeof body.username === "string" ? body.username.trim() : "";
     if (username !== FIXED_USERNAME) return fail("INVALID_REQUEST", 400);
+    const nextPattern = compileRemarkPattern(body.config?.group_remark_pattern);
     await ensureConnected();
+    groupRemarkPattern = nextPattern;
     sessionToken ??= Buffer.from(randomBytes(24).toString("hex"));
     return json({
       channel_id: "wecom-local",
@@ -435,7 +437,16 @@ const server = Bun.serve({
       if (code === "SERVICE_UNAUTHORIZED") return fail(code, 401);
       if (code === "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED") return fail(code, 409);
       if (code === "LOCAL_PROFILE_ENOENT" || code === "DATABASE_NOT_FOUND") return fail(code, 503);
-      if (e instanceof SyntaxError || code === "INVALID_REQUEST" || code === "INVALID_CURSOR") return fail(code || "INVALID_REQUEST", 400);
+      if (
+        e instanceof SyntaxError ||
+        code === "INVALID_REQUEST" ||
+        code === "INVALID_CURSOR" ||
+        code === "INVALID_GROUP_REMARK_PATTERN" ||
+        code === "LOCAL_SEND_REMARK_MISSING" ||
+        code === "LOCAL_SEND_EMAIL_MISSING" ||
+        code === "LOCAL_SEND_TARGET_UNKNOWN" ||
+        code === "LOCAL_SEND_TARGET_AMBIGUOUS"
+      ) return fail(code || "INVALID_REQUEST", 400);
       return fail(code || "LOCAL_DATABASE_READ_FAILED", 500);
     }
   },

@@ -9,10 +9,28 @@ import { openDatabase, type Database } from "./sqlite";
 
 export const colleagueRemarkSQL = "SELECT remark_name FROM colleague_remark_table WHERE user_id=?";
 export const externalRemarkSQL = "SELECT remarks,real_remarks FROM external_user_relation_v3 WHERE user_id=?";
+export const defaultGroupRemarkPattern = "^ai\\.";
 
 type EmployeeProfile = { corp_id: string | null; pb_content: Uint8Array | null };
+type UserDisplay = { corp_id: string | null; name: string | null; english_name: string | null; pb_content: Uint8Array | null };
 type ExternalContact = { remarks: string | null; real_remarks: string | null };
 type ColleagueContact = { remark_name: string | null };
+
+const cleanTarget = (value: unknown) =>
+  typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
+
+export function compileRemarkPattern(raw: unknown): RegExp | null {
+  if (raw === undefined) return new RegExp(defaultGroupRemarkPattern);
+  if (typeof raw !== "string") throw Error("INVALID_GROUP_REMARK_PATTERN");
+  const pattern = raw.trim();
+  if (!pattern) return null;
+  if (pattern.length > 256 || /[\0\r\n]/.test(pattern)) throw Error("INVALID_GROUP_REMARK_PATTERN");
+  try {
+    return new RegExp(pattern);
+  } catch {
+    throw Error("INVALID_GROUP_REMARK_PATTERN");
+  }
+}
 
 function groupRemarks(snapshot: Buffer) {
   const payload = snapshot.subarray(40);
@@ -40,7 +58,7 @@ function groupRemarks(snapshot: Buffer) {
     const data = bytes(info, 104);
     if (!isUtf8(data)) continue;
     const remark = data.toString();
-    if (remark.startsWith("ai.") && remark.slice(3).trim() && remark.length <= 256 && !/[\0\r\n]/.test(remark))
+    if (remark.trim() && remark.length <= 256 && !/[\0\r\n]/.test(remark))
       groups.set(room, remark);
   }
   return groups;
@@ -80,25 +98,44 @@ function accountCorp(users: Database, accountId: string) {
   return id && /^[1-9][0-9]*$/.test(id) ? id : "";
 }
 
-export function directSearchTarget(config: LocalConfig, peer: string): string {
+export function directSearchTarget(config: LocalConfig, peer: string, roomID?: string): string {
   const users = openDatabase(path.join(config.dataDir, "user.db"), config.key);
   try {
     users.exec("BEGIN");
     const external = users.query<ExternalContact, [string]>(externalRemarkSQL).get(peer);
     if (external) {
-      const remark = external.real_remarks || external.remarks;
-      if (!remark?.startsWith("ai.")) throw Error("LOCAL_SEND_REMARK_MISSING");
-      return remark;
+      const remark = cleanTarget(external.real_remarks || external.remarks);
+      if (remark) return remark;
     }
-    const profile = users.query<Pick<EmployeeProfile, "pb_content">>(
-      "SELECT pb_content FROM user_table WHERE id=? AND corp_id=?",
-    ).get(peer, accountCorp(users, config.accountId));
-    const email = nativeWorkEmail(profile?.pb_content);
-    if (!email) throw Error("LOCAL_SEND_EMAIL_MISSING");
-    return email;
+    const ownCorp = accountCorp(users, config.accountId);
+    const profile = users.query<UserDisplay, [string]>(
+      "SELECT CAST(corp_id AS TEXT) AS corp_id, name, english_name, pb_content FROM user_table WHERE id=?",
+    ).get(peer);
+    if (!external && ownCorp && profile?.corp_id === ownCorp) {
+      const email = nativeWorkEmail(profile.pb_content);
+      if (!email) throw Error("LOCAL_SEND_EMAIL_MISSING");
+      return email;
+    }
+    const name = cleanTarget(profile?.name) || cleanTarget(profile?.english_name);
+    if (name) return name;
   } finally {
     users.close();
   }
+  if (roomID) {
+    let sessions: Database | undefined;
+    try {
+      sessions = openDatabase(path.join(config.dataDir, "session.db"), config.key);
+      const row = sessions.query<{ name: string | null }, [string]>(
+        "SELECT name FROM conversation_table WHERE id=?",
+      ).get(roomID);
+      const name = cleanTarget(row?.name);
+      if (name) return name;
+    } catch {
+    } finally {
+      sessions?.close();
+    }
+  }
+  throw Error("LOCAL_SEND_TARGET_UNKNOWN");
 }
 
 export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, senderIDs: Iterable<string>, groups: ReadonlyMap<string, string>) {
@@ -109,10 +146,8 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
   const identities = new Map<string, { authority: string; subject: string }>();
   const result = { admitted, senderRemarks, identities };
   for (const roomID of roomIDs) {
-    if (groups.has(roomID) || isSystemRoom(roomID)) {
-      admitted.add(roomID);
-      continue;
-    }
+    if (roomID) admitted.add(roomID);
+    if (groups.has(roomID) || isSystemRoom(roomID)) continue;
     const peer = directRoomPeer(roomID, config.accountId);
     if (peer) peers.set(roomID, peer);
   }
@@ -136,7 +171,7 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
       for (const id of userIDs) {
         if (contacts.has(id)) {
           const remark = contacts.get(id);
-          if (remark?.startsWith("ai.")) {
+          if (remark?.startsWith("ai.") && remark.slice(3).trim()) {
             identities.set(id, { authority: ownCorp, subject: remark.slice(3) });
           }
           continue;
@@ -147,9 +182,6 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
         if (!subject) continue;
         identities.set(id, { authority: ownCorp, subject });
       }
-    }
-    for (const [roomID, peer] of peers) {
-      if (identities.has(peer)) admitted.add(roomID);
     }
   } catch (error) {
     if (peers.size) throw error;

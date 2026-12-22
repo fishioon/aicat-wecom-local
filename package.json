@@ -36,7 +36,19 @@
     "room": {
       "prompt": "企微分享卡片的 link.link_url 是跳转地址，link.image_url 是预览图。用户让你收藏文章或笼统说“收藏”时，如果来源只有图片或预览图，先问对方是要收藏图片本身，还是可以提供文章链接或正文。得到答复前不要写入知识库。\n用户要求总结或讲解视频号时，找到当前会话中对应的 sphfeed 原卡片。接入私云时，按其 Skill 的视频号流程使用已授权的视频读取能力，也可以在获准操作的企业微信客户端中播放原卡片。即使直接打开 link.link_url 提示“暂时无法查看”，也要尝试可用的播放或读取入口。依据实际画面、字幕或语音回答。都无法读取时，说明卡在哪一步。"
     },
-    "fields": [],
+    "fields": [
+      {
+        "key": "group_remark_pattern",
+        "label": "群聊备注正则",
+        "type": "string",
+        "required": false,
+        "placeholder": "^ai\\.",
+        "hint": {
+          "zh-Hans": "配置正则时，群聊备注须命中正则才允许发送；留空则按群备注或群名发送。默认 ^ai\\.",
+          "en": "When set, a group remark must match this regex to allow sending; leave empty to use the group remark or group name. Defaults to ^ai\\."
+        }
+      }
+    ],
     "statusMessages": {
       "zh-Hans": {
         "LOCAL_GROUP_REMARKS_UNAVAILABLE": "企微群备注快照暂时无法读取，稍后自动重试。",
@@ -80,7 +92,8 @@
         "TRANSPORT_TIMEOUT_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
         "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。",
         "SETUP": "先在本机登录企业微信，再启用插件。若系统询问，请允许访问企业微信的本地文件。",
-        "CONNECTED": "群聊需设置以 ai. 开头的群备注，例如 ai.项目组。发送私聊时，内部联系人使用企业邮箱，外部联系人使用 ai. 备注。"
+        "INVALID_GROUP_REMARK_PATTERN": "群聊备注正则无效，请检查后重试。",
+        "CONNECTED": "所有私聊和群聊均会同步到 Room。发送私聊时，内部联系人使用企业邮箱，外部联系人优先使用备注或展示名；发送群聊时，默认要求群备注命中 ^ai\\.（可在配置中修改或留空）。"
       },
       "en": {
         "LOCAL_GROUP_REMARKS_UNAVAILABLE": "Cannot read WeCom group remarks. Retrying shortly.",
@@ -124,7 +137,8 @@
         "TRANSPORT_TIMEOUT_NO_RETRY": "Setup timed out. Check your network and try again.",
         "INVALID_BASE64_KEY": "The saved credentials are invalid. Check the account signed in to WeCom.",
         "SETUP": "Sign in to WeCom on this computer, then enable the plugin. Allow access to WeCom files if prompted.",
-        "CONNECTED": "Set a group remark starting with ai. to include a group, for example ai.team. Direct replies use work email for colleagues and ai. remarks for external contacts."
+        "INVALID_GROUP_REMARK_PATTERN": "The group remark regular expression is invalid.",
+        "CONNECTED": "All direct chats and groups sync to Rooms. Direct replies use work email for colleagues and remark or display name for external contacts; group replies require remarks matching ^ai\\. by default (configurable or leave empty)."
       }
     }
   },

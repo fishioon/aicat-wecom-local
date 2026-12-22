@@ -270,21 +270,26 @@ def main():
    return
   own=insert('#ai own text while self is off',own=True)
   insert('old incoming',age=700)
-  skipped=insert('qualified sender in unqualified Room',room=excluded_chat)
+  skipped=insert('unremarked external contact direct message',room=excluded_chat,sender=excluded_peer)
   foreign=insert('other company with native userid',room=foreign_chat)
   external=insert('external Room uses raw external remark',room=external_chat)
   insert('internal control row after startup',room='')
-  wait(lambda:int(cursor()['position'])==sequence,'ignored messages');time.sleep(.5)
-  check('an explicit external contact requires a lower-case ai. remark even when native identity or an ai. nickname is available', not fixture.room_of(port,excluded_chat) and all(m.get('msgid')!='wecom-local:'+skipped for m in contexts()))
-  check('a native userid from a different company does not admit the Room', not fixture.room_of(port,foreign_chat) and all(m.get('msgid')!='wecom-local:'+foreign for m in contexts()))
+  wait(lambda:int(cursor()['position'])==sequence,'synced direct rooms');time.sleep(.5)
+  check('an external contact without lower-case ai. remark syncs into a Room without sender_identity',
+        fixture.room_of(port,excluded_chat) and any(m.get('msgid')=='wecom-local:'+skipped and 'sender_identity' not in m for m in contexts()))
+  check('a contact from a different company syncs into a Room without sender_identity',
+        fixture.room_of(port,foreign_chat) and any(m.get('msgid')=='wecom-local:'+foreign and 'sender_identity' not in m for m in contexts()))
   check('external contact Room uses its raw relation remark', fixture.room_of(port,external_chat)['room']['name']=='ai.externalmember' and any(m.get('msgid')=='wecom-local:'+external for m in contexts()))
   external_row=next(m for m in contexts() if m['msgid']=='wecom-local:'+external)
   check('server-written external remark supplies its member identity under the receiving company', external_row['sender_identity']=={'authority':str(presentation_fixture.CORP),'subject':'externalmember'})
   write_contacts('小虾新备注','ai.刚加入')
   admitted=insert('only future messages after a remark change',room=excluded_chat,sender=excluded_peer)
-  wait(lambda:fixture.room_of(port,excluded_chat) and int(cursor()['position'])==sequence,'newly admitted Room')
-  check('a remark change admits later rows without replaying an already filtered row', [m['msgid'] for m in contexts() if m['roomid']==excluded_chat]==['wecom-local:'+admitted])
-  check('external contacts supply their Room name',fixture.room_of(port,excluded_chat)['room']['name']=='ai.刚加入')
+  wait(lambda:any(m.get('msgid')=='wecom-local:'+admitted for m in contexts()) and int(cursor()['position'])==sequence,'remark updated Room')
+  admitted_row=next(m for m in contexts() if m['msgid']=='wecom-local:'+admitted)
+  check('adding an ai. remark supplies sender_identity on later messages while keeping prior history',
+        [m['msgid'] for m in contexts() if m['roomid']==excluded_chat]==['wecom-local:'+skipped,'wecom-local:'+admitted]
+        and admitted_row.get('sender_identity')=={'authority':str(presentation_fixture.CORP),'subject':'刚加入'})
+  check('external contacts supply their Room name',fixture.room_of(port,excluded_chat)['room']['name']=='AI.非匹配')
   remark_db=target/'user.db'
   unreadable=target/'remarks-invalid'
   unreadable.write_bytes(b'broken fixture database')

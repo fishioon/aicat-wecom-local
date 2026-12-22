@@ -65,31 +65,45 @@ export class PresentationReader {
     if (members.size > 64) members.delete(members.values().next().value!);
   }
 
-  conversationName(roomid: string, groups: ReadonlyMap<string, string>) {
+  conversationName(roomid: string, groups: ReadonlyMap<string, string>, groupRemarkPattern: RegExp | null = null) {
     const peer = directRoomPeer(roomid, this.config.accountId);
-    if (peer) return directSearchTarget(this.config, peer);
-    const name = groups.get(roomid);
-    if (!name) return "";
-    this.read(groups, true);
-    const key = name.toLowerCase();
-    if (!this.directNames) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
-    if (this.directNames.has(key)) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-    for (const [id, profile] of this.byRoom) {
-      if (id !== roomid && profile.searchName.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+    if (peer) return directSearchTarget(this.config, peer, roomid);
+    const remark = groups.get(roomid) ?? "";
+    if (groupRemarkPattern) {
+      if (!remark || !groupRemarkPattern.test(remark)) throw Error("LOCAL_SEND_REMARK_MISSING");
+      this.read(groups, true);
+      const key = remark.toLowerCase();
+      if (!this.directNames) throw Error("LOCAL_SEND_TARGET_UNKNOWN");
+      if (this.directNames.has(key)) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+      for (const [id, profile] of this.byRoom) {
+        if (id !== roomid && profile.searchName.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+      }
+      for (const [id, other] of groups) {
+        if (id !== roomid && other.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+      }
+      const sessions = openDatabase(path.join(this.config.dataDir, "session.db"), this.config.key);
+      try {
+        const names = sessions.query<{ id: string; name: string }>("SELECT id,name FROM conversation_table WHERE id LIKE 'R:%' AND name<>''");
+        for (const row of names.iterate()) {
+          if (row.id !== roomid && text(row.name).toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
+        }
+      } finally {
+        sessions.close();
+      }
+      return remark;
     }
-    for (const [id, remark] of groups) {
-      if (id !== roomid && remark.toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-    }
+    if (remark) return remark;
     const sessions = openDatabase(path.join(this.config.dataDir, "session.db"), this.config.key);
     try {
-      const names = sessions.query<{ id: string; name: string }>("SELECT id,name FROM conversation_table WHERE id LIKE 'R:%' AND name<>''");
-      for (const row of names.iterate()) {
-        if (row.id !== roomid && text(row.name).toLowerCase() === key) throw Error("LOCAL_SEND_TARGET_AMBIGUOUS");
-      }
+      const row = sessions.query<{ name: string | null }, [string]>(
+        "SELECT name FROM conversation_table WHERE id=?",
+      ).get(roomid);
+      const name = text(row?.name);
+      if (name) return name;
     } finally {
       sessions.close();
     }
-    return name;
+    throw Error("LOCAL_SEND_TARGET_UNKNOWN");
   }
 
   read(groups: ReadonlyMap<string, string>, checkTargets = false): Presentation[] {
@@ -135,7 +149,7 @@ export class PresentationReader {
       const next = refreshAll ? new Map<string, RoomProfile>() : new Map(this.byRoom);
       for (const roomid of refreshAll ? this.recent.keys() : this.dirty) {
         const recentSenders = this.recent.get(roomid);
-        if (!recentSenders || (isGroupRoom(roomid) && !groups.has(roomid))) {
+        if (!recentSenders) {
           next.delete(roomid);
           continue;
         }
@@ -155,7 +169,7 @@ export class PresentationReader {
         const group = isGroupRoom(roomid);
         const appID = systemAppID(roomid);
         const fallback = appID ? `应用通知 · ${appID}` : "";
-        const searchName = group ? groups.get(roomid)! : (peer ? members[peer]?.name : "") || text(session?.name);
+        const searchName = group ? (groups.get(roomid) || text(session?.name)) : (peer ? members[peer]?.name : "") || text(session?.name);
         const value = { roomid, name: searchName || fallback, avatar: avatar(session?.personal_room_avatar_url) || (peer ? members[peer]?.avatar : "") || "", kind: peer ? "direct" : group ? "group" : "system", members };
         next.set(roomid, { value, searchName });
       }
