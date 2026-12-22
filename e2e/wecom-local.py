@@ -244,6 +244,8 @@ def saved_cursor(home):
     if not (home / 'rooms.db').exists():
         return None
     with sqlite3.connect(home / 'rooms.db') as db:
+        if not db.execute("select 1 from sqlite_master where type='table' and name='channel_accounts'").fetchone():
+            return None
         row = db.execute("select cursor from channel_accounts where channel_id='wecom-local' and username='local'").fetchone()
         return row[0] if row and row[0] else None
 
