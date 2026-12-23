@@ -735,6 +735,14 @@ function systemNotification(contentType: number, content: Buffer) {
   return { type: "system", fields: { system: { title, ...(description ? { description } : {}) } } };
 }
 
+export function matchesOutgoingFile(contentType: number, content: Buffer, filename: string, md5: string): boolean {
+  const body = decodeBody(contentType, content, { depth: 0 });
+  if (!["file", "image", "emotion", "video"].includes(body.type)) return false;
+  const media = object(body.fields[body.type]);
+  if (body.type === "file" && media.filename !== filename) return false;
+  return typeof media.md5sum === "string" && media.md5sum.toLowerCase() === md5;
+}
+
 export function messageBody(contentType: number, content: Buffer, context: ParseContext = { depth: 0 }): MessageBody {
   if (context.depth > 16) return unparsed(contentType);
   if (!content.length) return unparsed(contentType);

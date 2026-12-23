@@ -39,7 +39,7 @@ async function process_(thread){
   return finish(thread);
  }
  if(content==='发一张图'){
-  const filename='回复.png';
+  const filename='output/回复-'+message.msgid.split(':').at(-1)+'.png';
   fs.writeFileSync(path.join(threads.get(thread).cwd,filename),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=','base64'));
   await tool('messages_send',{target_room_id:turn.room,file:{path:filename}});
   return finish(thread);

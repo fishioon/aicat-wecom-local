@@ -55,7 +55,7 @@ def main():
     mode = root/'script-mode'
     mode.write_text('normal')
     script = root/'fake-send'
-    script.write_text('#!/usr/bin/python3\nimport hashlib,json,sys,time\nfrom pathlib import Path\nroot=Path('+repr(str(root))+')\nrequest=json.load(sys.stdin)\nif "filePath" in request:request["sha256"]=hashlib.sha256(Path(request.pop("filePath")).read_bytes()).hexdigest()\nwith (root/"script-requests.jsonl").open("a") as f:f.write(json.dumps(request)+"\\n")\nmode=(root/"script-mode").read_text()\nif mode=="hold":time.sleep(60)\nif mode=="slow":time.sleep(2)\nif mode=="fail":\n print(request["text"]+" "+request["searchName"],file=sys.stderr)\n sys.exit(23)\nprint("submitted")\n')
+    script.write_text('#!/usr/bin/python3\nimport json,sys,time\nfrom pathlib import Path\nroot=Path('+repr(str(root))+')\nrequest=json.load(sys.stdin)\nwith (root/"script-requests.jsonl").open("a") as f:f.write(json.dumps(request)+"\\n")\nmode=(root/"script-mode").read_text()\nif mode=="hold":time.sleep(60)\nif mode=="slow":time.sleep(2)\nif mode=="fail":\n print(request["text"]+" "+request["searchName"],file=sys.stderr)\n sys.exit(23)\nprint("submitted")\n')
     script.chmod(0o700)
     plain = root/'plain-fixture.db'
     db = sqlite3.connect(plain)
@@ -74,11 +74,11 @@ def main():
                                    external_remarks={9007199254740998: ('', unnamed_remark or '')})
     write_contacts(work_emails={})
     next_id = 1
-    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False, raw=None, sender_id=None):
+    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False, raw=None, sender_id=None, confirmed=True):
         nonlocal next_id
         if sender_id is None:
             sender_id = 9007199254740995 if outgoing else (int(room.rsplit('_', 1)[1]) if room.startswith('S:') else 0)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id,next_id,sender_id,room,typ,int(time.time()),flag,raw if raw is not None else native_proto(text)))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id if confirmed else 0,next_id,sender_id,room,typ,int(time.time()),flag,raw if raw is not None else native_proto(text)))
         next_id += 1
         db.commit()
         fixture.publish(plain,target)
@@ -292,22 +292,57 @@ def main():
         mobile=next(m for m in contexts() if m.get('msgid')=='wecom-local:'+str(next_id-1))
         check('nested protobuf and 64-bit sender preserve exact text and direction',mobile['text']['content']=='mobile incoming is not outgoing' and mobile['from']=='9007199254740997')
         workspace=home/'rooms'/room_id
-        files={'原始.bin':b'not an image\x00'+b'x'*(11<<20),'动图.gif':base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')}
+        (workspace/'output').mkdir(exist_ok=True)
+        files={'示例，信件 #1 + 50%25.html':b'<!doctype html>'+b'x'*6691,'原始.bin':b'not an image\x00'+b'x'*(11<<20),'动图.gif':base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')}
+        def file_payload(name,content):
+            return (presentation_fixture.field(2,name.encode())+b'\x20'+presentation_fixture.varint(len(content))
+                    +presentation_fixture.field(10,hashlib.md5(content).hexdigest().encode()))
         for name,content in files.items():
-            file=workspace/name;file.write_bytes(content)
+            file=workspace/'output'/name;file.write_bytes(content)
+            identity=file.stat()
+            raw=file_payload(name,content)
+            insert('',typ=102,outgoing=True,raw=raw)
             before=len(submitted())
-            result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':name}})
-            check('file MCP forwards the original contents: '+name+' '+json.dumps(result,ensure_ascii=False),
-                  result.get('status')=='sent'
-                  and len(submitted())==before+1 and submitted()[-1]=={'searchName':email,'sha256':hashlib.sha256(content).hexdigest()}
-                  and file.read_bytes()==content)
+            pending=executor.submit(fixture.mcp_call,home,port,'messages_send',{'target_room_id':room_id,'file':{'path':'output/'+name}})
+            wait(lambda:len(submitted())==before+1,'file submission')
+            sent_path=Path(submitted()[-1]['filePath'])
+            insert('',typ=102,outgoing=True,raw=raw,confirmed=False)
+            insert('',typ=102,raw=raw)
+            insert('',room=group_room,typ=102,outgoing=True,raw=raw)
+            insert('',typ=102,outgoing=True,raw=raw[:-32]+b'0'*32)
+            time.sleep(.7)
+            check('client can still open the original after script exit: '+name,
+                  sent_path==file and sent_path.read_bytes()==content and not pending.done())
+            if name.endswith('.gif'):
+                echo=insert('',typ=29,outgoing=True,raw=presentation_fixture.field(6,hashlib.md5(content).hexdigest().encode()))
+            else:
+                echo=insert('',typ=102,outgoing=True,raw=raw)
+            result=pending.result(timeout=20)
+            check('only a matching new outgoing attachment confirms the submission: '+name+' '+json.dumps(result,ensure_ascii=False),
+                  result.get('status')=='sent' and result.get('msgid')==echo and os.path.samestat(identity,file.stat())
+                  and len(submitted())==before+1 and submitted()[-1]['searchName']==email and file.read_bytes()==content)
+        presentation_fixture.snapshot(root,{group_room:'ai.附件验收'})
+        name='示例，信件 #1 + 50%25.html'
+        original=home/'rooms'/group_id/'output'/name
+        original.parent.mkdir(exist_ok=True)
+        original.write_bytes(files[name])
+        before=len(submitted())
+        pending=executor.submit(fixture.mcp_call,home,port,'messages_send',{'target_room_id':group_id,'file':{'path':'output/'+name}})
+        wait(lambda:len(submitted())==before+1,'group attachment submission')
+        unconfirmed=Path(submitted()[-1]['filePath'])
+        insert('',room=group_room,typ=102,outgoing=True,confirmed=False,raw=file_payload(name,files[name]))
+        result=pending.result(timeout=20)
+        check('a group attachment without a server ID remains unknown and available, with no retry',
+              result.get('status')=='unknown' and not result.get('msgid') and len(submitted())==before+1
+              and submitted()[-1]['searchName']=='ai.附件验收' and unconfirmed==original and unconfirmed.read_bytes()==files[name])
         outside=root/'outside.bin';outside.write_bytes(b'outside')
+        (workspace/'other-room').symlink_to(original.parent,target_is_directory=True)
         (workspace/'outside-link').symlink_to(outside)
         (workspace/'directory').mkdir()
         os.mkfifo(workspace/'pipe')
         before=len(submitted())
         (workspace/'空文件.dat').touch()
-        for name in ('空文件.dat','../outside.bin',str(outside),'outside-link','directory','pipe','missing.bin'):
+        for name in ('空文件.dat','../outside.bin',str(outside),'outside-link','other-room/示例，信件 #1 + 50%25.html','directory','pipe','missing.bin'):
             result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':name}})
             check('invalid file is rejected before executing the script: '+name,result.get('status')!='sent' and len(submitted())==before)
         result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'image':{'path':'动图.gif'}})
@@ -321,6 +356,8 @@ def main():
         write_contacts('ok.new', remark='okXname')
         presentation_fixture.snapshot(root,{group_room:'teamXwrong'})
         start()
+        check('restart preserves the Room original and no upload directory was created',
+              original.read_bytes()==files[original.name] and not list((home/'state').rglob('uploads')))
         skipped=[insert('wrong colleague remark'),insert('wrong group remark',room=group_room,sender_id=peer),insert('self in excluded chat',outgoing=True)]
         admitted=[insert('matching contact',room=unnamed_room),insert('self in matching chat',room=unnamed_room,outgoing=True)]
         wait(lambda:cursor()==next_id-1,'regular expressions')

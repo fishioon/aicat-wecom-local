@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
 import { matchesRemark } from "./room-remarks";
-import { acceptsMessage, isGroupRoom, messageBody, replyClientID } from "./content";
+import { acceptsMessage, isGroupRoom, matchesOutgoingFile, messageBody, replyClientID } from "./content";
 
 export type LocalConfig = {
   accountId: string;
@@ -233,6 +233,19 @@ export class Source {
       if (mediaReference(row, msgtype, body.media_id) === reference) {
         return { roomid: row.conversation_id, msgtype, mediaID: body.media_id };
       }
+    }
+  }
+
+  confirmedFile(roomid: string, after: bigint, filename: string, md5: string) {
+    this.refresh();
+    const rows = this.db!.query<Pick<Row, "message_id" | "content_type" | "content">>(
+      `SELECT message_id,content_type,content FROM message_table
+       WHERE message_id>? AND conversation_id=? AND sender_id=? AND server_id>0
+       AND length(content) BETWEEN 1 AND 8388608 ORDER BY message_id DESC LIMIT 50`,
+    ).iterate(after, roomid, BigInt(this.config.accountId));
+    for (const row of rows) {
+      if (matchesOutgoingFile(Number(row.content_type), Buffer.from(row.content), filename, md5))
+        return `wecom-local:${row.message_id}`;
     }
   }
 

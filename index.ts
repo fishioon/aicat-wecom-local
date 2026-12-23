@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Source, type LocalConfig } from "./source";
 import { Sender } from "./sender";
@@ -33,8 +34,9 @@ function validPosition(value: unknown): value is string {
 
 let stateDir: string;
 const directory = (id: string) => path.join(root, createHash("sha256").update(id).digest("hex"));
-const uploadedMedia = new Map<string, { file: string; dir: string; createdAt: number }>();
-const recentRequests = new Map<string, number>();
+const roomsDir = process.env.AICAT_ROOMS_DIR;
+type RecentRequest = { createdAt: number; confirmed?: { msgid?: string } };
+const recentRequests = new Map<string, RecentRequest>();
 
 let local: LocalConfig | undefined;
 let checkIdentity: ReturnType<typeof identityGuard> | undefined;
@@ -131,37 +133,43 @@ function verifyAccount(force = false) {
   }
 }
 
-function rememberRequest(id: string): boolean {
-  const now = Date.now();
-  for (const [k, ts] of recentRequests) {
-    if (now - ts > 600000) recentRequests.delete(k);
+async function originalFile(mediaID: string) {
+  if (!roomsDir || !path.isAbsolute(roomsDir) || !mediaID.startsWith("file:///")) return;
+  try {
+    const url = new URL(mediaID);
+    if (url.host || url.search || url.hash) return;
+    const file = fileURLToPath(url);
+    const relative = path.relative(roomsDir, file);
+    const parts = relative.split(path.sep);
+    if (parts.length < 2 || !/^[a-zA-Z0-9_-]{1,255}$/.test(parts[0]) || path.isAbsolute(relative)) return;
+    let parent = roomsDir;
+    for (const dir of parts.slice(0, -1)) {
+      parent = path.join(parent, dir);
+      if (!fs.lstatSync(parent).isDirectory()) return;
+    }
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || !stat.size || stat.size > maxFile) return;
+    const hash = createHash("md5");
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+    const current = fs.lstatSync(file);
+    if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino ||
+        current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) return;
+    return { file, md5: hash.digest("hex") };
+  } catch {
+    return;
   }
-  if (recentRequests.has(id)) return false;
-  recentRequests.set(id, now);
-  return true;
 }
 
-function cleanupUploads() {
-  const now = Date.now();
-  for (const [id, entry] of uploadedMedia) {
-    if (now - entry.createdAt > 600000) {
-      uploadedMedia.delete(id);
-      fs.rmSync(entry.dir, { recursive: true, force: true });
-    }
+async function waitForFileReceipt(db: Source, roomid: string, after: bigint, file: string, md5: string, signal: AbortSignal) {
+  const deadline = performance.now() + 10_000;
+  while (!signal.aborted && db === source && !paused) {
+    verifyAccount();
+    const id = db.confirmedFile(roomid, after, path.basename(file), md5);
+    if (id) return id;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(remaining, 500), undefined, { signal }).catch(() => {});
   }
-}
-
-function parseUploadFilename(disposition: string | null): string {
-  if (disposition) {
-    const match = /filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i.exec(disposition);
-    if (match) {
-      const candidate = path.basename(decodeURIComponent(match[1]).trim());
-      if (candidate && !["", ".", ".."].includes(candidate) && !/[\\/\x00-\x1f]/.test(candidate)) {
-        return candidate;
-      }
-    }
-  }
-  return "attachment.bin";
 }
 
 async function ensureConnected() {
@@ -270,31 +278,33 @@ async function handleSend(request: Request) {
     return fail("INVALID_REQUEST", 400);
   }
   if (isSystemRoom(body.roomid)) return fail("LOCAL_SEND_TARGET_UNSUPPORTED", 400);
-  if (!rememberRequest(body.request_id)) return json({});
-
-  try {
-    if (body.msgtype === "text") {
-      const res = await sender.send(body);
-      return json({ msgid: (res as { messageId?: string })?.messageId });
-    }
-    if (body.msgtype === "file") {
-      const mediaID = body.file?.media_id;
-      const uploaded = typeof mediaID === "string" ? uploadedMedia.get(mediaID) : undefined;
-      if (!uploaded || !fs.existsSync(uploaded.file)) {
-        recentRequests.delete(body.request_id);
-        return fail("MEDIA_UNAVAILABLE", 400);
-      }
-      const res = await sender.send({ ...body, msgtype: "file", file: { path: uploaded.file } });
-      uploadedMedia.delete(mediaID!);
-      fs.rmSync(uploaded.dir, { recursive: true, force: true });
-      return json({ msgid: (res as { messageId?: string })?.messageId });
-    }
-    recentRequests.delete(body.request_id);
-    return fail("INVALID_REQUEST", 400);
-  } catch (e) {
-    recentRequests.delete(body.request_id);
-    throw e;
+  const now = Date.now();
+  for (const [id, entry] of recentRequests) {
+    if (now - entry.createdAt > 600_000) recentRequests.delete(id);
   }
+  const previous = recentRequests.get(body.request_id);
+  if (previous) return previous.confirmed ? json(previous.confirmed) : fail("LOCAL_SEND_UNCONFIRMED", 503);
+  if (request.signal.aborted) return fail("LOCAL_SEND_ABORTED", 503);
+  if (body.msgtype === "text") {
+    await sender.send(body);
+    recentRequests.set(body.request_id, { createdAt: now, confirmed: {} });
+    return json({});
+  }
+  if (body.msgtype !== "file" || typeof body.file?.media_id !== "string") return fail("INVALID_REQUEST", 400);
+  const original = await originalFile(body.file.media_id);
+  if (!original) return fail("MEDIA_UNAVAILABLE", 400);
+  checkSessionAuth(request);
+  if (request.signal.aborted) return fail("LOCAL_SEND_ABORTED", 503);
+
+  const db = source;
+  const after = BigInt(db.latestPosition());
+  const receipt: RecentRequest = { createdAt: now };
+  recentRequests.set(body.request_id, receipt);
+  await sender.send({ roomid: body.roomid, msgtype: "file", file: { path: original.file } });
+  const msgid = await waitForFileReceipt(db, body.roomid, after, original.file, original.md5, request.signal);
+  if (!msgid) return fail("LOCAL_SEND_UNCONFIRMED", 503);
+  receipt.confirmed = { msgid };
+  return json(receipt.confirmed);
 }
 
 async function handleGetMedia(reference: string, signal: AbortSignal) {
@@ -384,7 +394,7 @@ async function api(request: Request, url: URL) {
       username: FIXED_USERNAME,
       name: "企业微信客户端",
       token: sessionToken.toString(),
-      capabilities: ["rooms", "send", "media"],
+      capabilities: ["rooms", "send", "media", "local_file"],
       account_id: local!.accountId,
     });
   }
@@ -426,21 +436,6 @@ async function api(request: Request, url: URL) {
       ...(found.avatar ? { avatar: found.avatar } : {}),
       members,
     });
-  }
-
-  if (request.method === "POST" && route === "media") {
-    checkSessionAuth(request);
-    cleanupUploads();
-    const data = new Uint8Array(await request.arrayBuffer());
-    if (data.byteLength === 0 || data.byteLength > maxFile) return fail("INVALID_REQUEST", 400);
-    const filename = parseUploadFilename(request.headers.get("content-disposition"));
-    const mediaID = "up_" + randomBytes(12).toString("hex");
-    const dir = path.join(stateDir, "uploads", mediaID);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const target = path.join(dir, filename);
-    await Bun.write(target, data);
-    uploadedMedia.set(mediaID, { file: target, dir, createdAt: Date.now() });
-    return json({ media_id: mediaID });
   }
 
   if (request.method === "GET" && route === "media") {
