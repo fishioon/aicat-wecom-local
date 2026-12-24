@@ -390,7 +390,7 @@ async function api(request: Request, url: URL) {
     groupRemarkPattern = nextPattern;
     sessionToken ??= Buffer.from(randomBytes(24).toString("hex"));
     return json({
-      channel_id: "wecom-local",
+      channel_id: "wecom",
       username: FIXED_USERNAME,
       name: "企业微信客户端",
       token: sessionToken.toString(),

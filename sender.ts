@@ -64,7 +64,7 @@ export class Sender {
     if (this.closed) throw Error("LOCAL_SENDER_CLOSED");
     return {
       chatId: req.roomid,
-      channel: "wecom-local",
+      channel: "wecom",
       confirmation: "client_script",
     };
   }

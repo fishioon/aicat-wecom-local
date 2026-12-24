@@ -121,7 +121,7 @@ async function main() {
     const credentialFile = path.join(slot, "account.json");
     const { DatabaseSync } = require("node:sqlite");
     const cursorDB = new DatabaseSync(path.join(home, "rooms.db"));
-    const cursor = () => cursorDB.prepare("select cursor from channel_accounts where channel_id='wecom-local' and account_id=?").get(accountId)?.cursor;
+    const cursor = () => cursorDB.prepare("select cursor from channel_cursors where channel_id='wecom' and source='wecom-local' and account_id=?").get(accountId)?.cursor;
     const detail = page.locator(".extension-detail");
     const toggle = detail.locator('button[id^="feature-"]');
     await toggle.waitFor();
@@ -202,7 +202,7 @@ async function main() {
     await wait(async () => !(await rpc("State")).extensions.find(x => x.id === id).enabling);
     report.checks.push("a missing login leaves the channel waiting and can be cancelled without saving credentials");
     fs.mkdirSync(slot, {recursive:true});
-    cursorDB.prepare("insert into channel_accounts(channel_id,username,account_id,cursor) values('wecom-local','local',?,'0')").run(accountId);
+    cursorDB.prepare("insert into channel_cursors(channel_id,source,account_id,cursor) values('wecom','wecom-local',?,'0')").run(accountId);
     fs.writeFileSync(modeFile,"permission-denied");
     const before=calls();await toggle.click();
     await detail.locator("#open-files-and-folders").click();

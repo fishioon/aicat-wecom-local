@@ -25,7 +25,7 @@ def main():
         while True:
             with opener.open(f'http://127.0.0.1:{args.port}/api/rooms', timeout=5) as response:
                 rooms = [r for r in json.load(response)
-                         if r['channel'] == 'wecom-local' and r['displayName'] == args.room
+                         if r['channel'] == 'wecom' and r['displayName'] == args.room
                          and not r['conversation'].startswith('visible:')]
             if len(rooms) > 1:
                 raise ValueError('The room name matches more than one WeCom Room')

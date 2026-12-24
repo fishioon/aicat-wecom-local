@@ -140,7 +140,7 @@ def write_config(home, port, target, enabled=True, codex=None, account='90071992
     if enabled and not (account_state(home)/'account.json').exists():
         write_credentials(home, account=account, target=target)
     key='wecom-local:local'
-    value['extensions'][key]={'enabled':enabled,'channel':{'channel_id':'wecom-local','username':'local'}}
+    value['extensions'][key]={'enabled':enabled,'channel':{'plugin_id':'wecom-local','channel_id':'wecom','username':'local'}}
     value['roomDefaults']={'automatic':False}
     if codex:
         fixture_dir = Path(os.environ.get('AICAT_E2E_FIXTURES', Path(__file__).resolve().parents[2] / 'aicat/e2e/fixtures'))
@@ -231,12 +231,11 @@ def mcp_call(home, port, name, arguments, token=None):
 
 def seed_cursor(home, target, account='9007199254740995', position='0', baseline=None):
     with sqlite3.connect(home / 'rooms.db') as db:
-        db.execute("""create table if not exists channel_accounts (
-          channel_id text not null, username text, account_id text not null,
-          cursor text not null default '', icon text not null default '',
-          primary key(channel_id,account_id), unique(channel_id,username))""")
-        db.execute("""insert into channel_accounts(channel_id,username,account_id,cursor)
-          values('wecom-local','local',?,?) on conflict(channel_id,account_id)
+        db.execute("""create table if not exists channel_cursors (
+          channel_id text not null, account_id text not null, source text not null, cursor text not null,
+          primary key(channel_id,account_id,source))""")
+        db.execute("""insert into channel_cursors(channel_id,account_id,source,cursor)
+          values('wecom',?,'wecom-local',?) on conflict(channel_id,account_id,source)
           do update set cursor=excluded.cursor""",(account,str(position)))
 
 
@@ -244,9 +243,9 @@ def saved_cursor(home):
     if not (home / 'rooms.db').exists():
         return None
     with sqlite3.connect(home / 'rooms.db') as db:
-        if not db.execute("select 1 from sqlite_master where type='table' and name='channel_accounts'").fetchone():
+        if not db.execute("select 1 from sqlite_master where type='table' and name='channel_cursors'").fetchone():
             return None
-        row = db.execute("select cursor from channel_accounts where channel_id='wecom-local' and username='local'").fetchone()
+        row = db.execute("select cursor from channel_cursors where channel_id='wecom' and source='wecom-local' and account_id='9007199254740995'").fetchone()
         return row[0] if row and row[0] else None
 
 

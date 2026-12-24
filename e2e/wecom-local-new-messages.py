@@ -55,7 +55,7 @@ def main():
 
     def reader_statuses():
         return [event['phase'] for event in fixture.runtime_events(root / f'serve-{run}.log', 'message channel status')
-                if event.get('channel') == 'wecom-local']
+                if event.get('channel') == 'wecom']
 
     def wait(check):
         end = time.monotonic() + 25

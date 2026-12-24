@@ -113,7 +113,7 @@ def main():
             process=subprocess.Popen([str(binary),'serve','--home',str(home)],stdout=log,stderr=subprocess.STDOUT,start_new_session=True,env={**os.environ,**fixture.fixture_env(root,target),'AICAT_E2E_WECOM_SEND_SCRIPT':str(script)})
         wait(lambda:'aicat ready at' in (root/('serve-'+str(run)+'.log')).read_text(),'app ready')
         wait(lambda:cursor()==next_id-1,'DB import')
-        wait(lambda:any(event.get('phase') == 'connected' and event.get('channel') == 'wecom-local'
+        wait(lambda:any(event.get('phase') == 'connected' and event.get('channel') == 'wecom'
                         for event in fixture.runtime_events(root/('serve-'+str(run)+'.log'), 'message channel status')),
              'WeCom channel connected')
     def stop(crash=False):
