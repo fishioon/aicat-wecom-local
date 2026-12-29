@@ -8,18 +8,21 @@ import { nativeUserID } from "./content";
 type Profile = { name: string; avatar: string; description: string };
 type OwnUser = { name: string | null; english_name: string | null; avator_url: string | null; pb_content: Uint8Array | null };
 
-export function accountUsername(config: LocalConfig, corpId: string | undefined): string | undefined {
-  if (!corpId) return;
+export function accountDisplay(config: LocalConfig): { username?: string; account_name?: string } {
+  if (!config.corpId) return {};
+  const label = (value?: string | null) => value && value.length <= 256 && !/[\0\r\n]/.test(value) ? value.trim() || undefined : undefined;
   let db: ReturnType<typeof openDatabase> | undefined;
   try {
     db = openDatabase(path.join(config.dataDir, "user.db"), config.key);
-    const own = db.query<Pick<OwnUser, "pb_content">, [string, string]>(
-      "SELECT pb_content FROM user_table WHERE id=? AND corp_id=?",
-    ).get(config.accountId, corpId);
-    const userid = nativeUserID(own?.pb_content);
-    if (userid && userid.length <= 256 && !/[\0\r\n]/.test(userid)) return userid;
+    const own = db.query<Pick<OwnUser, "name" | "english_name" | "pb_content">, [string, string]>(
+      "SELECT name,english_name,pb_content FROM user_table WHERE id=? AND corp_id=?",
+    ).get(config.accountId, config.corpId);
+    return {
+      username: label(nativeUserID(own?.pb_content)),
+      account_name: label(own?.name) || label(own?.english_name),
+    };
   } catch {
-    return;
+    return {};
   } finally {
     db?.close();
   }

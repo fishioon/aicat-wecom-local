@@ -22,7 +22,7 @@ npm pack --ignore-scripts
 
 发布包自带 macOS 通用动态库和 Windows x64、ARM64 动态库。运行 `python3 scripts/build-sqlite3mc.py` 构建 macOS 版本。安装 Zig 后，加 `--target win32-x64` 或 `--target win32-arm64` 构建对应的 Windows 版本。三个目标使用同一份校验过的 SQLite3MC 源码和相同的加密选项。
 
-启用时通过 Channel API v1 的 `connect` 核对当前企业微信身份，返回登录账号的数字 VID 作为 `account_id`。当前企业通讯录中本人的 `userid` 作为 `username` 展示，无法核实时省略该字段。初始化结果保存在账号运行目录。切换时先使原会话失效，账号匹配后再恢复收发，见[切换企业](../README.md#切换企业)。
+添加和启用账号时通过 Channel API v1 的 `connect` 核对当前企业微信身份，返回登录账号的数字 VID 作为 `account_id`。展示用的 `organization_id` 取自当前企业，`username` 和 `account_name` 取自该企业通讯录中本人的 userid 和姓名，无法核实时省略对应字段。初始化结果保存在账号运行目录。切换时先使原会话失效，账号匹配后再恢复收发，见[切换企业](../README.md#切换企业)。
 
 消息完整性、嵌套附件与未解析内容的处理见[消息完整性](message-completeness.md)。
 

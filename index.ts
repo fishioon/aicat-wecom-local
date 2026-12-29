@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Source, type LocalConfig } from "./source";
 import { Sender } from "./sender";
 import { InactiveAccount, openAccount } from "./account";
-import { accountUsername } from "./self-profile";
+import { accountDisplay } from "./self-profile";
 import { identityGuard } from "./client-profile";
 import { GroupRemarksReader, compileRemarkPattern, readSenderIdentities } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
@@ -439,14 +439,14 @@ async function connect(request: Request) {
   }
   const local = account.configuration;
   saveConfig(local);
-  const username = accountUsername(local, local.corpId);
+  const display = accountDisplay(local);
   const token = Buffer.from(randomBytes(24).toString("hex"));
   if (!probe && !request.signal.aborted) {
     session?.close();
     session = createSession(account, token, follow, group);
   }
   return json({
-    channel_id: "wecom", username, name: "企业微信客户端", token: token.toString(),
+    channel_id: "wecom", ...display, organization_id: local.corpId, name: "企业微信客户端", token: token.toString(),
     capabilities: ["rooms", "send", "media", "local_file"], account_id: local.accountId,
   });
 }

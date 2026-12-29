@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -61,8 +61,8 @@
         "required": false,
         "defaultValue": "^ai\\.",
         "hint": {
-          "zh-Hans": "仅允许向本人备注匹配此正则的群发送消息。留空禁止群聊发送。",
-          "en": "Allow sending only to groups whose private remark matches. Leave blank to disable group sending."
+          "zh-Hans": "默认只能向自己备注以 ai. 开头的群发送消息。留空禁止群聊发送，不影响接收。",
+          "en": "By default, send only to groups whose private remark starts with ai. Leave blank to block group sending. Incoming messages are unaffected."
         },
         "input": "regex"
       }
@@ -78,7 +78,7 @@
         "DATABASE_INTEGRITY_CHECK_FAILED": "企业微信本地数据校验失败。请确认当前登录账号后重新启用扩展。",
         "DATABASE_NOT_REGULAR": "企业微信消息库或日志文件不可用，请检查本地数据目录。",
         "DATABASE_CHANGED_NO_RETRY": "企业微信消息库在验证时被替换，请确认账号后重新启用。",
-        "DATABASE_NOT_FOUND": "未找到企业微信消息库，请登录并等待同步完成后重新启用。",
+        "DATABASE_NOT_FOUND": "请登录企业微信并等待消息同步，AICat 会自动重试。",
         "SOURCE_SIZE": "企业微信配置文件或客户端程序超过读取上限，请检查客户端版本与本地配置。",
         "SOURCE_CHANGED_DURING_SNAPSHOT": "数据库正在变化，稍后自动重试。",
         "INVALID_CURSOR": "读取进度不可用，已暂停读取。",
@@ -103,7 +103,7 @@
         "STANDBY": "收发已暂停，切回本企业后自动恢复。新企业请先添加并启用账号。",
         "ACCOUNT_REENABLE_REQUIRED": "自动跟随已关闭。请切回本企业，停用后重新启用此账号。",
         "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "企业微信账号或企业已变化，收发已暂停。请确认当前企业后重新启用扩展。",
-        "LOCAL_PROFILE_ENOENT": "请先登录企业微信后再启用",
+        "LOCAL_PROFILE_ENOENT": "请在本机登录企业微信，登录后会自动重试。",
         "LOCAL_PROFILE_EPERM": "无法读取企业微信本地数据，请检查文件访问权限",
         "LOCAL_PROFILE_EACCES": "无法读取企业微信本地数据，请检查文件访问权限",
         "CONFIG_CONSTANT_NOT_FOUND": "企业微信版本不适配，请升级到最新的企业微信。",
@@ -112,9 +112,9 @@
         "TRANSPORT_FAILED_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
         "TRANSPORT_TIMEOUT_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
         "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。",
-        "SETUP": "在本机登录目标企业后添加账号。若系统询问，请允许访问企业微信的本地文件。",
+        "SETUP": "请在本机登录企业微信，切换到要接入的企业。若系统询问，请允许访问企业微信的本地文件。",
         "INVALID_GROUP_REMARK_PATTERN": "群聊备注正则无效，请检查后重试。",
-        "CONNECTED": "已连接。"
+        "ACCOUNT_READY": "核对账号后，打开右侧开关同步私聊和群聊。首次连接只接收新消息。"
       },
       "en": {
         "LOCAL_GROUP_REMARKS_UNAVAILABLE": "Cannot read WeCom group remarks. Retrying shortly.",
@@ -126,7 +126,7 @@
         "DATABASE_INTEGRITY_CHECK_FAILED": "WeCom data verification failed. Check the signed-in account and re-enable the extension.",
         "DATABASE_NOT_REGULAR": "The WeCom database or WAL is unavailable. Check the data directory.",
         "DATABASE_CHANGED_NO_RETRY": "The WeCom database was replaced during verification. Check the account and re-enable the extension.",
-        "DATABASE_NOT_FOUND": "WeCom database not found. Sign in, wait for sync to finish and re-enable the extension.",
+        "DATABASE_NOT_FOUND": "Sign in to WeCom and wait for messages to sync. AICat will retry automatically.",
         "SOURCE_SIZE": "A WeCom configuration file or executable exceeds the size limit. Check the client version and configuration.",
         "SOURCE_CHANGED_DURING_SNAPSHOT": "The database is changing. Retrying shortly.",
         "INVALID_CURSOR": "Saved progress is unavailable. Reading is paused.",
@@ -151,7 +151,7 @@
         "STANDBY": "Messaging will resume when you switch back. Add and enable a new company before use.",
         "ACCOUNT_REENABLE_REQUIRED": "Automatic switching is off. Switch back to this company, then disable and re-enable its account.",
         "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "The WeCom account or company changed. Messaging is paused. Check the current company and re-enable the extension.",
-        "LOCAL_PROFILE_ENOENT": "Sign in to WeCom before enabling the extension.",
+        "LOCAL_PROFILE_ENOENT": "Sign in to WeCom on this computer. AICat will retry automatically.",
         "LOCAL_PROFILE_EPERM": "Cannot read WeCom data. Check file permissions.",
         "LOCAL_PROFILE_EACCES": "Cannot read WeCom data. Check file permissions.",
         "CONFIG_CONSTANT_NOT_FOUND": "This version of WeCom is incompatible. Update WeCom to the latest version.",
@@ -162,7 +162,7 @@
         "INVALID_BASE64_KEY": "The saved credentials are invalid. Check the account signed in to WeCom.",
         "SETUP": "Sign in to the desired company in WeCom on this computer before adding the account. Allow access to WeCom files if prompted.",
         "INVALID_GROUP_REMARK_PATTERN": "The group remark regular expression is invalid.",
-        "CONNECTED": "Connected."
+        "ACCOUNT_READY": "Check the account, then turn on the switch to sync direct and group chats. Only new messages are synced on first connection."
       }
     }
   },
