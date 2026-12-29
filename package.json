@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wecom-local",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "type": "module",
   "bin": {
     "wecom-channels-resolve": "./channels-resolve.ts"
@@ -32,7 +32,7 @@
     "api": 4,
     "id": "wecom-local",
     "channel_id": "wecom",
-    "username": "local",
+    "sharedProcess": true,
     "entry": "index.ts",
     "scenes": {
       "direct": "企业微信私聊。较长或深入的内容默认做成适合手机阅读的图文网页，按需用图解、表格或图表说明。聊天中只用一两句说清结论并附链接，细节留在正文。无法公开发布时用附件代替链接。",
@@ -43,27 +43,26 @@
     },
     "fields": [
       {
-        "key": "direct_remark_pattern",
-        "section": "消息同步",
-        "label": "私聊备注正则",
-        "type": "string",
-        "required": false,
+        "key": "follow_company",
+        "section": "企业切换",
+        "label": "自动跟随企业微信切换",
+        "type": "boolean",
+        "defaultValue": "true",
         "hint": {
-          "zh-Hans": "留空同步全部私聊。填写后仅同步对方备注匹配正则的私聊。",
-          "en": "Leave blank to sync all direct chats. Otherwise only matching contact remarks are included."
-        },
-        "input": "regex"
+          "zh-Hans": "切回本企业时自动恢复收发。每个企业需先添加并启用一次。关闭后，切走再切回需手动重新启用。",
+          "en": "Resume messaging when you switch back to this company. Add and enable each company once. If off, re-enable manually after switching back."
+        }
       },
       {
         "key": "group_remark_pattern",
-        "section": "消息同步",
+        "section": "群聊发送",
         "label": "群聊备注正则",
         "type": "string",
         "required": false,
         "defaultValue": "^ai\\.",
         "hint": {
-          "zh-Hans": "只匹配本人设置的群备注。清空后停止同步和发送群消息。",
-          "en": "Matches your private group remark. Clear to stop syncing and sending group messages."
+          "zh-Hans": "仅允许向本人备注匹配此正则的群发送消息。留空禁止群聊发送。",
+          "en": "Allow sending only to groups whose private remark matches. Leave blank to disable group sending."
         },
         "input": "regex"
       }
@@ -100,6 +99,9 @@
         "VID_NOT_CURRENT_OWN_ACCOUNT": "企业微信用户与当前登录账号不一致，请确认账号后重新启用。",
         "LOCAL_COMPANY_ID_MISSING": "企业微信缺少企业信息，请确认已进入目标企业后重新启用。",
         "LOCAL_COMPANY_MISMATCH": "企业微信本地配置与当前企业不一致，请确认企业后重新启用。",
+        "ACCOUNT_INACTIVE": "等待切回",
+        "STANDBY": "收发已暂停，切回本企业后自动恢复。新企业请先添加并启用账号。",
+        "ACCOUNT_REENABLE_REQUIRED": "自动跟随已关闭。请切回本企业，停用后重新启用此账号。",
         "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "企业微信账号或企业已变化，收发已暂停。请确认当前企业后重新启用扩展。",
         "LOCAL_PROFILE_ENOENT": "请先登录企业微信后再启用",
         "LOCAL_PROFILE_EPERM": "无法读取企业微信本地数据，请检查文件访问权限",
@@ -110,10 +112,9 @@
         "TRANSPORT_FAILED_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
         "TRANSPORT_TIMEOUT_NO_RETRY": "账号初始化未完成，请检查网络后重新启用扩展。",
         "INVALID_BASE64_KEY": "已保存的账号凭据无效，请确认企业微信的登录账号。",
-        "SETUP": "先在本机登录企业微信，再启用插件。若系统询问，请允许访问企业微信的本地文件。",
-        "INVALID_DIRECT_REMARK_PATTERN": "私聊备注正则无效，请检查后重试。",
+        "SETUP": "在本机登录目标企业后添加账号。若系统询问，请允许访问企业微信的本地文件。",
         "INVALID_GROUP_REMARK_PATTERN": "群聊备注正则无效，请检查后重试。",
-        "CONNECTED": "已连接。私聊和群聊按「消息同步」中的备注正则筛选。"
+        "CONNECTED": "已连接。"
       },
       "en": {
         "LOCAL_GROUP_REMARKS_UNAVAILABLE": "Cannot read WeCom group remarks. Retrying shortly.",
@@ -146,6 +147,9 @@
         "VID_NOT_CURRENT_OWN_ACCOUNT": "WeCom user details do not match the signed-in account. Check the account and re-enable the extension.",
         "LOCAL_COMPANY_ID_MISSING": "WeCom company details are missing. Switch to the intended company and re-enable the extension.",
         "LOCAL_COMPANY_MISMATCH": "The local WeCom configuration does not match the current company. Check the company and re-enable the extension.",
+        "ACCOUNT_INACTIVE": "Waiting for switch",
+        "STANDBY": "Messaging will resume when you switch back. Add and enable a new company before use.",
+        "ACCOUNT_REENABLE_REQUIRED": "Automatic switching is off. Switch back to this company, then disable and re-enable its account.",
         "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED": "The WeCom account or company changed. Messaging is paused. Check the current company and re-enable the extension.",
         "LOCAL_PROFILE_ENOENT": "Sign in to WeCom before enabling the extension.",
         "LOCAL_PROFILE_EPERM": "Cannot read WeCom data. Check file permissions.",
@@ -156,10 +160,9 @@
         "TRANSPORT_FAILED_NO_RETRY": "Setup could not finish. Check your network and try again.",
         "TRANSPORT_TIMEOUT_NO_RETRY": "Setup timed out. Check your network and try again.",
         "INVALID_BASE64_KEY": "The saved credentials are invalid. Check the account signed in to WeCom.",
-        "SETUP": "Sign in to WeCom on this computer, then enable the plugin. Allow access to WeCom files if prompted.",
-        "INVALID_DIRECT_REMARK_PATTERN": "The direct chat remark regular expression is invalid.",
+        "SETUP": "Sign in to the desired company in WeCom on this computer before adding the account. Allow access to WeCom files if prompted.",
         "INVALID_GROUP_REMARK_PATTERN": "The group remark regular expression is invalid.",
-        "CONNECTED": "Connected. Chats are filtered by the configured remark patterns."
+        "CONNECTED": "Connected."
       }
     }
   },

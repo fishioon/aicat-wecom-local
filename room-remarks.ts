@@ -3,7 +3,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { signature, stable } from "./client-profile";
 import { MAX, bytes, integer, parse } from "./key-protocol";
-import { directRoomPeer, isSystemRoom, nativeUserID, nativeWorkEmail } from "./content";
+import { nativeUserID, nativeWorkEmail } from "./content";
 import type { LocalConfig } from "./source";
 import { openDatabase, type Database } from "./sqlite";
 
@@ -14,14 +14,13 @@ export const defaultGroupRemarkPattern = "^ai\\.";
 type EmployeeProfile = { corp_id: string | null; pb_content: Uint8Array | null };
 type UserDisplay = { corp_id: string | null; name: string | null; english_name: string | null; pb_content: Uint8Array | null };
 type ExternalContact = { remarks: string | null; real_remarks: string | null };
-type ColleagueContact = { remark_name: string | null };
 
 const cleanTarget = (value: unknown) =>
   typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
 
-export function compileRemarkPattern(raw: unknown, kind: "direct" | "group" = "group"): RegExp | null {
-  if (raw === undefined) return kind === "group" ? new RegExp(defaultGroupRemarkPattern) : null;
-  const code = kind === "group" ? "INVALID_GROUP_REMARK_PATTERN" : "INVALID_DIRECT_REMARK_PATTERN";
+export function compileRemarkPattern(raw: unknown): RegExp | null {
+  if (raw === undefined) return new RegExp(defaultGroupRemarkPattern);
+  const code = "INVALID_GROUP_REMARK_PATTERN";
   if (typeof raw !== "string") throw Error(code);
   const pattern = raw.trim();
   if (!pattern) return null;
@@ -140,37 +139,23 @@ export function directSearchTarget(config: LocalConfig, peer: string, roomID?: s
   throw Error("LOCAL_SEND_TARGET_UNKNOWN");
 }
 
-export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, senderIDs: Iterable<string>, groups: ReadonlyMap<string, string>) {
-  const peers = new Map<string, string>();
-  const senders = new Set(senderIDs);
-  const senderRemarks = new Map<string, string>();
+export function readSenderIdentities(config: LocalConfig, senderIDs: Iterable<string>) {
   const identities = new Map<string, { authority: string; subject: string }>();
-  const result = { peers, senderRemarks, identities };
-  for (const roomID of roomIDs) {
-    if (groups.has(roomID) || isSystemRoom(roomID)) continue;
-    const peer = directRoomPeer(roomID, config.accountId);
-    if (peer) peers.set(roomID, peer);
-  }
-  if (!peers.size && !senders.size) return result;
-
-  const contacts = new Map<string, string | null>();
-  const userIDs = new Set([...peers.values(), ...senders]);
+  const userIDs = new Set(senderIDs);
+  if (!userIDs.size) return identities;
   let users: Database | undefined;
   try {
     users = openDatabase(path.join(config.dataDir, "user.db"), config.key);
     const external = users.query<ExternalContact, [string]>(externalRemarkSQL);
-    for (const id of userIDs) {
-      const contact = external.get(id);
-      if (contact) contacts.set(id, contact.real_remarks || contact.remarks);
-    }
     const ownCorp = accountCorp(users, config.accountId);
     if (ownCorp) {
       const employee = users.query<EmployeeProfile, [string]>(
         "SELECT CAST(corp_id AS TEXT) AS corp_id, pb_content FROM user_table WHERE id=?",
       );
       for (const id of userIDs) {
-        if (contacts.has(id)) {
-          const remark = contacts.get(id);
+        const contact = external.get(id);
+        if (contact) {
+          const remark = contact.real_remarks || contact.remarks;
           if (remark?.startsWith("ai.") && remark.slice(3).trim()) {
             identities.set(id, { authority: ownCorp, subject: remark.slice(3) });
           }
@@ -183,32 +168,8 @@ export function readRoomRemarks(config: LocalConfig, roomIDs: Iterable<string>, 
         identities.set(id, { authority: ownCorp, subject });
       }
     }
-  } catch (error) {
-    if (peers.size) throw error;
-    return result;
   } finally {
     users?.close();
   }
-
-  for (const id of peers.values()) {
-    const remark = contacts.get(id);
-    if (remark?.trim()) senderRemarks.set(id, remark);
-  }
-  const colleagues = [...peers.values()].filter(id => !contacts.has(id));
-  if (!colleagues.length) return result;
-
-  let remarks: Database | undefined;
-  try {
-    remarks = openDatabase(path.join(config.dataDir, "user_extend.db"), config.key);
-    const lookup = remarks.query<ColleagueContact, [string]>(colleagueRemarkSQL);
-    for (const id of colleagues) {
-      const remark = lookup.get(id)?.remark_name;
-      if (remark?.trim()) senderRemarks.set(id, remark);
-    }
-  } catch {
-    return result;
-  } finally {
-    remarks?.close();
-  }
-  return result;
+  return identities;
 }

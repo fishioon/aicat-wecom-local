@@ -146,20 +146,19 @@ def main():
         check('authenticated messages_send runs the script once with the mailbox resolved by the plugin and returns a sent receipt',result['status']=='sent' and submitted()==[{'searchName':email,'text':'MCP reply 中文\n第二行'}] and 'sendTarget' not in fixture.room_of(port,test_room)['settings'])
         check('Agent sends are recorded only in the runtime log, not in the Room message log',[m['msgid'] for m in contexts()]==log_before and any(e['room_id']==room_id and e['status']=='sent' for e in sent_log()))
         skipped = insert('old group message',room=group_room,sender_id=peer)
-        wait(lambda:cursor()==next_id-1,'unmarked group skipped')
-        check('unmarked groups advance the cursor without creating a Room',
-              not fixture.room_of(port,group_room) and all(m['msgid']!=skipped for m in contexts()))
+        wait(lambda:cursor()==next_id-1,'unmarked group received')
+        check('unmarked groups enter Rooms without send permission',
+              any(m['msgid']==skipped for m in contexts()) and blocked(fixture.room_of(port,group_room)['id'],'LOCAL_SEND_REMARK_MISSING'))
         again=send('MCP reply 中文\n第二行')
         check('a group whose only sender is the employee does not block a private reply',
               again.get('status')=='sent' and len(submitted())==2 and submitted()[1]==submitted()[0])
         check('each messages_send call sends exactly once without request deduplication',again['status']=='sent' and again['id']!=result['id'] and len(submitted())==2)
         write_contacts('ai.临时可接入',group_name='ai.唯一测试会话')
         presentation_fixture.snapshot(root, {group_room:'AI.invalid', 'R:101':' ai.marked'})
-        for room in (group_room, 'R:101'):
-            insert('invalid remark',room=room,sender_id=peer)
-        wait(lambda:cursor()==next_id-1,'non-matching group remarks skipped')
-        check('uppercase prefix, leading space and matching public title cannot admit a group',
-              not fixture.room_of(port,group_room) and not fixture.room_of(port,'R:101'))
+        invalid=[insert('invalid remark',room=room,sender_id=peer) for room in (group_room, 'R:101')]
+        wait(lambda:cursor()==next_id-1,'non-matching group remarks received')
+        check('uppercase prefix, leading space and matching public title do not allow group sends',
+              all(blocked(fixture.room_of(port,r)['id'],'LOCAL_SEND_REMARK_MISSING') for r in (group_room,'R:101')))
         write_contacts('ai.临时可接入',group_name='ai.唯一测试会话',work_emails={})
         check('the missing email error takes precedence even when another chat has the same title',
               blocked(room_id,'LOCAL_SEND_EMAIL_MISSING'))
@@ -168,8 +167,8 @@ def main():
         allowed=insert('marked group message',room=group_room,sender_id=peer)
         wait(lambda:cursor()==next_id-1,'private group remark')
         group_id=fixture.room_of(port,group_room)['id']
-        check('approval starts with new messages and uses the matching private remark for sends',
-              [m['msgid'] for m in contexts() if m['roomid']==group_room]==[allowed]
+        check('approval keeps history and uses the matching private remark for sends',
+              [m['msgid'] for m in contexts() if m['roomid']==group_room]==[skipped,invalid[0],allowed]
               and send('matched group reply',room=group_id)['status']=='sent' and submitted()[-1]=={'searchName':'ai.claws','text':'matched group reply'})
         presentation_fixture.snapshot(root, {group_room:'ai.唯一测试会话'})
         check('a private group remark identical to a contact name blocks the ambiguous group send',
@@ -199,9 +198,9 @@ def main():
         presentation_fixture.snapshot(root, {})
         check('removal immediately blocks sends from a previously admitted room',blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
         after_remove=insert('removed group message',room=group_room,sender_id=peer)
-        wait(lambda:cursor()==next_id-1,'removed group skipped')
-        check('removing a group remark stops incoming messages and outbound sends',
-              all(m['msgid']!=after_remove for m in contexts()) and blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
+        wait(lambda:cursor()==next_id-1,'removed group received')
+        check('removing a group remark retains incoming messages and blocks sends',
+              any(m['msgid']==after_remove for m in contexts()) and blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
         write_contacts('ai.临时可接入',group_name='ai.唯一测试会话',work_emails={peer:[email]})
         presentation_fixture.snapshot(root, {group_room:'ai.唯一测试会话'})
         check('a private reply uses the full employee mailbox despite a matching group name, without making the group target safe',
@@ -350,7 +349,7 @@ def main():
         stop()
         def configure_patterns(direct, group):
             config=json.loads((home/'aicat.yaml').read_text())
-            config['extensions']['wecom-local:local']['settings']={'direct_remark_pattern':direct,'group_remark_pattern':group}
+            config['extensions']['channel@wecom:9007199254740995']['settings']={'direct_remark_pattern':direct,'group_remark_pattern':group}
             (home/'aicat.yaml').write_text(json.dumps(config))
         configure_patterns(r'^ok\.(new|employee)$', r'^team\.(reviewed|support)$')
         write_contacts('ok.new', remark='okXname')
@@ -361,15 +360,15 @@ def main():
         skipped=[insert('wrong colleague remark'),insert('wrong group remark',room=group_room,sender_id=peer),insert('self in excluded chat',outgoing=True)]
         admitted=[insert('matching contact',room=unnamed_room),insert('self in matching chat',room=unnamed_room,outgoing=True)]
         wait(lambda:cursor()==next_id-1,'regular expressions')
-        check('direct regex checks peer remarks on incoming and self messages, respecting escaped dots',
-              all(m['msgid'] not in skipped for m in contexts()) and all(any(m['msgid']==id for m in contexts()) for id in admitted)
+        check('legacy direct remark settings do not filter incoming or self messages',
+              all(sum(m['msgid']==id for m in contexts())==1 for id in skipped+admitted)
               and blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
         write_contacts('plain', remark='ok.employee')
         presentation_fixture.snapshot(root,{group_room:'team.reviewed'})
         admitted=[insert('matching employee'),insert('matching group',room=group_room,sender_id=peer)]
         wait(lambda:cursor()==next_id-1,'updated remarks')
-        check('matching employee and group remarks resume sync without replay',
-              all(m['msgid'] not in skipped for m in contexts()) and all(any(m['msgid']==id for m in contexts()) for id in admitted)
+        check('matching group remarks allow sending without replay',
+              all(sum(m['msgid']==id for m in contexts())==1 for id in skipped+admitted)
               and send('custom group',room=group_id)['status']=='sent' and submitted()[-1]['searchName']=='team.reviewed')
         stop()
         configure_patterns('', '')
@@ -378,8 +377,8 @@ def main():
         rejected=insert('all groups disabled',room=group_room,sender_id=peer)
         admitted=insert('all private chats',room=unnamed_room)
         wait(lambda:cursor()==next_id-1,'explicitly empty patterns')
-        check('empty patterns allow all private chats but stop group sync and sends',
-              all(m['msgid']!=rejected for m in contexts()) and any(m['msgid']==admitted for m in contexts())
+        check('an empty pattern blocks group sends but all chats enter Rooms',
+              any(m['msgid']==rejected for m in contexts()) and any(m['msgid']==admitted for m in contexts())
               and blocked(group_id,'LOCAL_SEND_REMARK_MISSING'))
         stop()
         for log in [*root.glob('serve-*.log'),home/'logs/aicat.log']:assert fixture.BASE64_KEY not in log.read_text()

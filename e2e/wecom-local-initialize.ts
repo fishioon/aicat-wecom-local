@@ -24,23 +24,28 @@ export async function run(fixture: string, root: string) {
   );
   const mode = readFileSync(join(root, "initialization-mode"), "utf8");
   const switched = mode === "switched";
+  const dataDir = switched ? join(root, "database-b") : join(fixture, "database");
   const context: KeyContext = {
     vid: BigInt(input.accountId) + (switched ? 2n : 0n),
     gid: 9007199254741999n,
-    corpid: switched ? 9007199254742003n : 9007199254742001n,
+    corpid: switched ? 9007199254742003n : 9007199254740999n,
     device: Buffer.from("00000000-0000-0000-0000-000000000000"),
     version: clientVersion("5.0.16.95149"),
     sk2: Buffer.alloc(16, 3),
     hkey: Buffer.alloc(16, 5),
     ticket: Buffer.from("synthetic-ticket"),
     dbVersion: 7n,
-    dbPath: join(fixture, "database/message.db"),
+    dbPath: join(dataDir, "message.db"),
     docker: Buffer.alloc(0),
     language: 0,
     gov: 0,
   };
   try {
     if (process.argv.includes("--account")) {
+      if (process.env.AICAT_ACCOUNT_ID && process.env.AICAT_ACCOUNT_ID !== String(context.vid)) {
+        process.stdout.write(JSON.stringify({ accountId: String(context.vid), dataDir }));
+        return;
+      }
       if (mode === "permission-denied") throw Error("LOCAL_PROFILE_EPERM");
       const profileRoot = join(root, "profile-home");
       const profiles = join(
@@ -95,7 +100,7 @@ export async function run(fixture: string, root: string) {
         JSON.stringify({
           accountId: String(profile.vid),
           identity: activeIdentity(profiles),
-          dataDir: join(fixture, "database"),
+          dataDir,
         }) + "\n",
       );
       return;

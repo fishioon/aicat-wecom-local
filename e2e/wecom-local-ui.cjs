@@ -54,6 +54,59 @@ async function rpc(method, args = []) {
   if (!response.ok) throw Error(value.error);
   return value;
 }
+async function verifyBacklog(initializer, sendScript, selector, second) {
+  const base = path.join(home, "plugins/wecom-local");
+  const installed = JSON.parse(fs.readFileSync(path.join(base, "current.json")));
+  const entry = path.join(base, installed.directory || installed.version, "node_modules/@aicat/wecom-local/index.ts");
+  const portFile = path.join(root, "backlog-endpoint");
+  const host = spawn(process.env.AICAT_BUILD_BUN, ["run", entry], {
+    env: {
+      HOME: home, AICAT_USER_HOME: home, AICAT_STATE_DIR: path.join(home, "state/channels/wecom-local"),
+      AICAT_NATIVE_INITIALIZER: initializer, AICAT_NATIVE_SEND_SCRIPT: sendScript,
+      AICAT_SHARED_PROCESS: "1", AICAT_PORT_FILE: portFile, AICAT_TOKEN: "fixture",
+    },
+    stdio: "ignore",
+  });
+  try {
+    await wait(() => fs.existsSync(portFile));
+    const api = fs.readFileSync(portFile,"utf8") + "/v1/";
+    const request = (route, token, body) => fetch(api + route, {
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      method: body ? "POST" : "GET", body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+    });
+    const login = async (account_id) => {
+      const response = await request("connect", "fixture", {account_id});
+      assert.equal(response.status, 200);
+      const session = await response.json();
+      assert.equal(session.account_id, account_id);
+      return session.token;
+    };
+    const token = await login(accountId);
+    fs.writeFileSync(path.join(root,"initialization-mode"), "switched");
+    fs.writeFileSync(selector, JSON.stringify({CurrentProfile:"b".repeat(32)}));
+    await pause(5100);
+    const backlog = await request("messages?cursor=23", token);
+    assert.equal(backlog.status, 200);
+    const page = await backlog.json();
+    assert.equal(page.cursor, "24");
+    assert.equal(page.messages[0].text.content, "received while away");
+    const empty = await request("messages?cursor=24", token);
+    assert.equal(empty.status, 409);
+    assert.equal((await empty.json()).error, "ACCOUNT_INACTIVE");
+    assert.equal((await request("disconnect", token, {})).status, 200);
+    const nextToken = await login(second);
+    assert.notEqual(nextToken, token);
+    assert.equal((await request("messages?cursor=24", token)).status, 401);
+    report.checks.push("after five seconds A still delivers its backlog before the first empty read switches accounts; B rejects A's stale session");
+  } finally {
+    if (host.exitCode === null && host.signalCode === null) {
+      const exited = new Promise(resolve => host.once("exit",resolve));
+      host.kill();
+      await exited;
+    }
+  }
+}
+
 async function main() {
   try {
     const net = require("node:net");
@@ -66,7 +119,7 @@ async function main() {
       `gateway:\n  addr: 127.0.0.1:${port}\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n`,
     );
     const modeFile = path.join(root, "initialization-mode");
-    fs.writeFileSync(modeFile, "transport-failure");
+    fs.writeFileSync(modeFile, "compressed");
     const initializer = path.join(root, "initialize.ts");
     fs.writeFileSync(initializer, 'import {run} from ' + JSON.stringify(path.resolve("e2e/wecom-local-initialize.ts")) + '; await run(' + JSON.stringify(fixture) + ',' + JSON.stringify(root) + ');');
     const calls = () => fs.existsSync(path.join(root,"initialization-calls")) ? fs.readFileSync(path.join(root,"initialization-calls"),"utf8").trim().split("\n").length : 0;
@@ -123,26 +176,38 @@ async function main() {
     const cursorDB = new DatabaseSync(path.join(home, "rooms.db"));
     const cursor = () => cursorDB.prepare("select cursor from channel_cursors where channel_id='wecom' and source='wecom-local' and account_id=?").get(accountId)?.cursor;
     const detail = page.locator(".extension-detail");
-    const toggle = detail.locator('button[id^="feature-"]');
+    const addAccount = detail.locator("#add-account");
+    await addAccount.waitFor();
+    assert.equal(await addAccount.innerText(), "添加账号");
+    assert.equal(await detail.locator('button[id^="feature-"], #native-channel-settings, #account-triggers, [data-account]').count(), 0);
+    await page.screenshot({path:path.join(root,"add-account.png"),fullPage:true});
+    await addAccount.click();
+    const id = "channel@wecom:" + accountId;
+    const toggle = detail.locator(`[data-account="${id}"] [id="feature-${id}"]`);
     await toggle.waitFor();
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    assert.equal(await detail.locator("#extension-settings-page").getAttribute("data-extension"), id);
+    report.checks.push("the first account is added explicitly before its settings appear and remains disabled");
+    const follow = detail.locator("#channel-follow_company");
+    assert(await follow.isChecked());
     const directPattern = detail.locator("#channel-direct_remark_pattern");
     const groupPattern = detail.locator("#channel-group_remark_pattern");
-    await directPattern.waitFor();
-    assert.equal(await directPattern.inputValue(), "");
+    assert.equal(await directPattern.count(), 0);
     assert.equal(await groupPattern.inputValue(), "^ai\\.");
-    await page.screenshot({path:path.join(root,"sync-settings.png"),fullPage:true});
+    await page.screenshot({path:path.join(root,"send-settings.png"),fullPage:true});
     await groupPattern.fill("[");
     assert.equal(await groupPattern.evaluate((input) => input.checkValidity()), false);
     await groupPattern.fill("^(team|lab)\\.");
     await detail.locator("#native-channel-settings button.primary").click();
-    const id = "wecom-local:local";
     await wait(async () => (await rpc("ReadExtensionConfig",[id])).settings?.group_remark_pattern === "^(team|lab)\\.");
+    assert(fs.existsSync(credentialFile));
+    fs.unlinkSync(credentialFile);
     assert.equal(await groupPattern.inputValue(), "^(team|lab)\\.");
-    report.checks.push("sync settings default to all direct chats and ai. groups, and save the edited regex");
+    report.checks.push("only the group send pattern remains and saves the edited regex");
     const channel = async () => (await rpc("State")).messageChannels[id];
     const enable = on => rpc("SetExtensionEnabled", [id, on]);
     await detail.locator(`[id="feature-${id}"]`).waitFor();
-    report.checks.push("installed package binds a local account without a credential form");
+    report.checks.push("installed package discovers the signed-in account without a login alias");
     const incompatible = "企业微信版本不适配，请升级到最新的企业微信。";
     const failures = {
       "incompatible-client": incompatible,
@@ -239,6 +304,11 @@ async function main() {
     const room = rooms.find(r => r.displayName === "ai.项目协作") || rooms.find(r => r.displayName === "ai.新备注");
     assert(room, JSON.stringify(rooms.map(r => r.displayName)));
     assert.equal((await channel()).accountId, accountId);
+    assert.equal((await channel()).username, "employee-" + accountId);
+    const accountRow = detail.locator(`[data-account="${id}"]`);
+    await accountRow.getByText("employee-" + accountId, { exact: true }).waitFor();
+    await accountRow.getByText(accountId, { exact: true }).waitFor();
+    report.checks.push("connect displays the signed-in member userid alongside the numeric account ID");
     await page.screenshot({path:path.join(root,"connected.png"),fullPage:true});
     await page.locator("#nav-messages").click();
     await page.locator('[data-room-id="'+room.id+'"]').click();
@@ -299,15 +369,24 @@ async function main() {
     await page.locator("#nav-extensions").click();await page.locator("#extension-wecom-local").click();
     const selector = path.join(root,"profile-home/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/setting.json");
     const original = fs.readFileSync(selector);
+    const sharedPID = (await channel()).pid;
+    assert(sharedPID > 0);
     const beforeSwitch = scriptCalls();
     const savedCursor = cursor();
+    const beforeQueries = calls();
+    const second = String(BigInt(accountId) + 2n);
+    const secondSlot = path.join(home,"state/channels/wecom-local",createHash("sha256").update(second).digest("hex"));
+    fs.cpSync(path.join(fixture,"database"),path.join(root,"database-b"),{recursive:true});
     fs.writeFileSync(modeFile, "switched");
     fs.writeFileSync(selector, JSON.stringify({CurrentProfile:"b".repeat(32)}));
-    const changed = "LOCAL_ACCOUNT_CHANGED_REENABLE_REQUIRED";
-    await wait(async()=> (await channel()).error === changed);
+    await wait(async()=> (await channel()).phase === "standby");
     await wait(async()=> (await detail.innerText()).includes("收发已暂停"));
     await page.screenshot({path:path.join(root, "company-switch.png")});
-    await wait(async () => (await channel()).error?.includes("账号已变化"));
+    await pause(1200);
+    assert.equal(calls(), beforeQueries);
+    assert.equal((await channel()).pid,sharedPID);
+    assert(!fs.existsSync(secondSlot));
+    assert(!(await rpc("State")).messageChannels["channel@wecom:" + second]);
     assert.equal((await channel()).accountId, accountId);
     const afterSwitch = await fetch(endpoint, {
       method: "POST",
@@ -319,18 +398,100 @@ async function main() {
     assert(blocked.result.isError || ["failed","unknown"].includes(blocked.result.structuredContent?.status));
     assert.equal(scriptCalls(), beforeSwitch);
     assert.equal(cursor(), savedCursor);
-    fs.writeFileSync(modeFile, "compressed");
-    fs.writeFileSync(selector, original);
-    await wait(async () => (await channel()).phase === "connected");
+    report.checks.push("an unknown company has no account, credentials or initialization requests, and the previous account cannot send");
+    await addAccount.click();
+    const next = { id: "channel@wecom:" + second };
+    await detail.locator(`[data-account="${next.id}"]`).waitFor();
+    await wait(async () => await detail.locator("#extension-settings-page").getAttribute("data-extension") === next.id);
+    assert.equal(await groupPattern.inputValue(), "^ai\\.");
+    assert.equal(await follow.isChecked(), true);
+    await page.screenshot({path:path.join(root,"second-account.png"),fullPage:true});
+    await rpc("SetExtensionEnabled",[next.id,true]);
+    await wait(async () => (await rpc("State")).messageChannels[next.id].phase === "connected");
+    assert.equal((await rpc("State")).messageChannels[next.id].pid,sharedPID);
+    assert(!(await rpc("State")).messageChannels[next.id].username);
+    assert.equal((await rpc("ReadExtensionConfig", [next.id])).settings?.group_remark_pattern, undefined);
+    assert.equal(cursor(), savedCursor);
+    assert.equal(scriptCalls(), beforeSwitch);
+    const secondCursor = () => cursorDB.prepare("select cursor from channel_cursors where channel_id='wecom' and source='wecom-local' and account_id=?").get(second)?.cursor;
+    await wait(() => secondCursor() === savedCursor);
+    const switches = calls();
+    const switchTo = async (isB) => {
+      fs.writeFileSync(modeFile, isB ? "switched" : "compressed");
+      fs.writeFileSync(selector, isB ? JSON.stringify({CurrentProfile:"b".repeat(32)}) : original);
+      await wait(async () => {
+        const channels = (await rpc("State")).messageChannels;
+        assert.equal(channels[id].pid,sharedPID);
+        assert.equal(channels[next.id].pid,sharedPID);
+        return channels[id].phase === (isB ? "standby" : "connected") &&
+          channels[next.id].phase === (isB ? "connected" : "standby");
+      });
+    };
+    await detail.locator(`[data-account="${id}"]`).getByText("等待切回").waitFor();
+    await page.screenshot({path:path.join(root,"company-b.png"),fullPage:true});
+    for (const file of ["message.db","message.db-wal"])
+      fs.copyFileSync(path.join(fixture,"resumed",file),path.join(fixture,"database",file));
+    await pause(1200);
+    assert.equal(cursor(), savedCursor);
+    await switchTo(false);
+    await wait(() => cursor() === "24");
+    assert.equal(secondCursor(), savedCursor);
+    const failedReadStarted = performance.now();
+    fs.writeFileSync(modeFile, "switched");
+    fs.writeFileSync(selector, JSON.stringify({CurrentProfile:"b".repeat(32)}));
+    fs.renameSync(databaseFile, databaseFile + ".offline");
+    try {
+      await wait(async()=> (await rpc("State")).messageChannels[next.id].phase==="connected");
+      assert(performance.now() - failedReadStarted < 4000);
+      assert.equal((await channel()).pid, sharedPID);
+      assert.equal(cursor(), "24");
+      report.checks.push("A message DB read failure checks the selected company immediately and hands off to B without waiting five seconds");
+    } finally {
+      fs.renameSync(databaseFile + ".offline", databaseFile);
+    }
+    const normalSwitchStarted = performance.now();
+    await switchTo(false);
+    assert(performance.now() - normalSwitchStarted >= 4500);
+    report.checks.push("an idle switch back waits for the five-second identity interval and keeps the same PID");
+    assert.equal(calls(), switches);
     assert.equal((await channel()).accountId, accountId);
     assert.equal(scriptCalls(), beforeSwitch);
-    report.checks.push("a changed company cannot poll or send after reconnection and only the bound account can resume");
+    assert.equal((await rpc("ReadExtensionConfig", [id])).settings.group_remark_pattern, "^(team|lab)\\.");
+    const entries = (await rpc("ListRooms")).filter(r=>r.accountId===accountId).flatMap(r =>
+      fs.readFileSync(path.join(home,"rooms",r.id,"context/messages.log"),"utf8").trim().split("\n"));
+    assert.equal(entries.filter(row => row.includes("received while away")).length,1);
+    await page.screenshot({path:path.join(root,"company-a.png"),fullPage:true});
+    report.checks.push("A and B repeatedly follow the client without toggles, preserve settings and resume missed messages once with separate cursors");
+    await enable(false);
+    await wait(async()=> (await channel()).phase==="stopped");
+    assert.equal((await rpc("State")).messageChannels[next.id].pid,sharedPID);
+    fs.writeFileSync(modeFile,"switched");
+    fs.writeFileSync(selector,JSON.stringify({CurrentProfile:"b".repeat(32)}));
+    await wait(async()=> (await rpc("State")).messageChannels[next.id].phase==="connected");
+    assert.equal((await rpc("State")).messageChannels[next.id].pid,sharedPID);
+    await rpc("SetExtensionEnabled",[next.id,false]);
+    await wait(()=>{try {process.kill(sharedPID,0);return false;}catch(e){return e.code==="ESRCH";}});
+    report.checks.push("A and B share one PID through switches and disabling the active account; stopping the last account exits the process");
+    fs.writeFileSync(modeFile,"compressed");
+    fs.writeFileSync(selector,original);
+    await rpc("ConfigureMessageChannel",[id,{values:{follow_company:false}}]);
+    await enable(true);
+    fs.writeFileSync(modeFile,"switched");
+    fs.writeFileSync(selector,JSON.stringify({CurrentProfile:"b".repeat(32)}));
+    await wait(async()=> (await channel()).error === "ACCOUNT_REENABLE_REQUIRED");
+    fs.writeFileSync(modeFile,"compressed");
+    fs.writeFileSync(selector,original);
+    await pause(1700);
+    assert.equal((await channel()).phase,"error");
+    assert.equal((await rpc("State")).messageChannels[next.id].phase,"stopped");
+    report.checks.push("disabled companies stay stopped and turning off following requires manual reactivation");
     await toggle.click();await wait(async()=> (await channel()).phase==="stopped");
     const queried=calls();await toggle.click();await wait(async()=> (await channel()).phase==="connected");assert.equal(calls(),queried);
     await toggle.click();await wait(async()=> (await channel()).phase==="stopped");
-    assert.equal((await rpc("ListRooms")).length, rooms.length);
+    assert.equal((await rpc("ListRooms")).filter(r=>r.accountId===accountId).length, rooms.length);
     assert(!fs.readFileSync(path.join(root,"app.log"),"utf8").includes(key));assert.deepEqual(errors,[]);
     report.checks.push("reenabling validates the saved key without another server query; stopping client retains Room history");
+    await verifyBacklog(initializer, sendScript, selector, second);
     report.passed = true;
   } finally {
     await browser?.close();

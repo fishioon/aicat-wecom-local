@@ -3,9 +3,27 @@ import path from "node:path";
 import { openDatabase } from "./sqlite";
 import type { LocalConfig } from "./source";
 import { bytes, parse } from "./key-protocol";
+import { nativeUserID } from "./content";
 
 type Profile = { name: string; avatar: string; description: string };
 type OwnUser = { name: string | null; english_name: string | null; avator_url: string | null; pb_content: Uint8Array | null };
+
+export function accountUsername(config: LocalConfig, corpId: string | undefined): string | undefined {
+  if (!corpId) return;
+  let db: ReturnType<typeof openDatabase> | undefined;
+  try {
+    db = openDatabase(path.join(config.dataDir, "user.db"), config.key);
+    const own = db.query<Pick<OwnUser, "pb_content">, [string, string]>(
+      "SELECT pb_content FROM user_table WHERE id=? AND corp_id=?",
+    ).get(config.accountId, corpId);
+    const userid = nativeUserID(own?.pb_content);
+    if (userid && userid.length <= 256 && !/[\0\r\n]/.test(userid)) return userid;
+  } catch {
+    return;
+  } finally {
+    db?.close();
+  }
+}
 
 function personalDescription(raw: Uint8Array | null): string {
   if (!raw?.length) return "";

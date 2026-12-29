@@ -3,11 +3,12 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
-import { matchesRemark } from "./room-remarks";
-import { acceptsMessage, isGroupRoom, matchesOutgoingFile, messageBody, replyClientID } from "./content";
+import { acceptsMessage, matchesOutgoingFile, messageBody, replyClientID } from "./content";
 
 export type LocalConfig = {
   accountId: string;
+  corpId?: string;
+  gid?: string;
   dataDir: string;
   key: string;
 };
@@ -123,16 +124,13 @@ export class Source {
       next?.close();
     }
   }
-  poll(cursor: Position, groups: ReadonlyMap<string, string>, pattern: RegExp | null) {
-    const rows = this.updates(cursor, (room, sender) =>
-      isGroupRoom(room)
-        ? matchesRemark(groups.get(room), pattern)
-        : acceptsMessage(room, sender, this.config.accountId),
-    );
-    return { rows, presentations: this.presentation.read(groups) };
+  presentations(groups: ReadonlyMap<string, string>) {
+    this.poll(this.latestCursor());
+    return this.presentation.read(groups);
   }
 
-  private updates(cursor: Position, accepts: (room: string, sender: bigint | null) => boolean) {
+  poll(cursor: Position) {
+    const accepts = (room: string, sender: bigint | null) => acceptsMessage(room, sender, this.config.accountId);
     this.refresh();
     if (
       !/^(0|[1-9][0-9]*)$/.test(cursor.position) ||

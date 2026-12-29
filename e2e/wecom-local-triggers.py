@@ -181,15 +181,17 @@ def main():
   before=len(contexts());calls=len(submissions())
   group_id=base.fixture.room_of(port,'R:100')['id']
   presentation_fixture.snapshot(root, {})
+  base.fixture.configure_room(port,'R:100',automatic=False)
   revoked=insert('wake after removal',mentions=[(account,'AI CAD')])
-  wait(lambda:cursor()>=int(revoked),'removed group skipped')
-  check('removing the remark skips a matching mention without storing, triggering or sending',
-        len(contexts())==before and len(turns())==calls and len(submissions())==calls)
+  wait(lambda:cursor()>=int(revoked),'disabled group received')
+  check('a disabled Room stores mentions without triggering or sending, even without a remark',
+        len(contexts())==before+1 and len(turns())==calls and len(submissions())==calls)
   presentation_fixture.snapshot(root,group_remarks)
+  base.fixture.configure_room(port,'R:100',automatic=True,trigger=rules['R:100'])
   triggers('wake after approval',mentions=[(account,'AI CAD')])
-  check('restoring approval only triggers new messages without changing automation',
+  check('enabling the Room triggers only new messages',
         len(turns())==calls+1 and len(submissions())==calls+1 and base.fixture.room_of(port,'R:100')['settings']['automatic']
-        and base.fixture.room_of(port,'R:100')['id']==group_id and all(m['msgid']!='wecom-local:'+revoked for m in contexts()))
+        and base.fixture.room_of(port,'R:100')['id']==group_id and sum(m['msgid']=='wecom-local:'+revoked for m in contexts())==1)
   before=len(contexts());calls=len(submissions())
   stop();start()
   check('normal restart resumes the saved cursor without repeating turns or sends',len(contexts())==before and not turns() and len(submissions())==calls)

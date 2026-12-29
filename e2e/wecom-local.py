@@ -3,6 +3,7 @@ import runpy
 import base64
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -119,9 +120,18 @@ def publish(db, target):
             a, b = checksum(wal[start+24:start+24+size], big, a, b)
             wal[start+16:start+24] = struct.pack('>2I', a, b)
     for name, data in [('message.db', encrypted), ('message.db-wal', wal)]:
+        destination = target / name
+        if os.name == 'nt' and destination.exists():
+            current = destination.read_bytes()
+            if current == data:
+                continue
+            if name == 'message.db-wal' and data.startswith(current):
+                with destination.open('ab') as stream:
+                    stream.write(data[len(current):])
+                continue
         temporary = target / (name + '.next')
         temporary.write_bytes(data)
-        temporary.replace(target / name)
+        temporary.replace(destination)
 
 
 def fixture_env(root, target, account='9007199254740995'):
@@ -139,16 +149,23 @@ def write_config(home, port, target, enabled=True, codex=None, account='90071992
     value={'gateway':{'addr':'127.0.0.1:'+str(port)},'systemProxy':{'enabled':False},'extensions':{'traffic':{'enabled':False},'wecom-local':{'enabled':False}}}
     if enabled and not (account_state(home)/'account.json').exists():
         write_credentials(home, account=account, target=target)
-    key='wecom-local:local'
-    value['extensions'][key]={'enabled':enabled,'channel':{'plugin_id':'wecom-local','channel_id':'wecom','username':'local'}}
+    key='channel@wecom:'+account
+    value['extensions'][key]={'enabled':enabled,'channel':{'plugin_id':'wecom-local','channel_id':'wecom','account_id':account}}
     value['roomDefaults']={'automatic':False}
     if codex:
         fixture_dir = Path(os.environ.get('AICAT_E2E_FIXTURES', Path(__file__).resolve().parents[2] / 'aicat/e2e/fixtures'))
         (codex.parent/'codex-protocol.cjs').write_bytes((fixture_dir/'codex-protocol.cjs').read_bytes())
-        subprocess.run(['node', '-e', 'require(process.argv[1]).seedRoomProvider(process.argv[2])',
-                        str(fixture_dir / 'room-provider.cjs'), str(home)], check=True)
-        value['roomDefaults']['model'] = 'fixture/room-a'
-        value['messageExecution']={'codexBinary':str(codex)}
+        installer = os.environ.get('AICAT_E2E_INSTALLER', str(fixture_dir.parents[1] / 'bin/install-plugin-e2e'))
+        subprocess.run(['node', '-e', """
+            const [, fixtures, root, home, installer, executable] = process.argv;
+            require(fixtures + '/room-provider.cjs').seedRoomProvider(home);
+            const {startWithCodex} = require(fixtures + '/codex-launcher.cjs');
+            const exec = require('node:util').promisify(require('node:child_process').execFile);
+            delete process.env.AICAT_E2E_PLUGIN_VERSION;
+            startWithCodex(root, env => exec(installer, [home, 'codex'], {env}), async () => {}, executable);
+        """, str(fixture_dir), str(codex.parent), str(home), installer, str(codex)], check=True)
+        value['roomDefaults']['agent']='codex'
+        value['extensions']['codex']={'defaultModel':'fixture/room-a'}
     (home/'aicat.yaml').write_text(json.dumps(value))
 
 
@@ -214,9 +231,17 @@ def mcp_call(home, port, name, arguments, token=None):
         'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'wecom-local-e2e','version':'1'}
     }}).encode()
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, init, headers), timeout=15) as response:
-            assert 'result' in json.load(response)
-            headers['Mcp-Session-Id'] = response.headers['Mcp-Session-Id']
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
+        try:
+            connection.request('POST', '/mcp', init, headers)
+            with connection.getresponse() as response:
+                payload = response.read()
+                if response.status != 200:
+                    return {'httpStatus': response.status}
+                assert 'result' in json.loads(payload)
+                headers['Mcp-Session-Id'] = response.headers['Mcp-Session-Id']
+        finally:
+            connection.close()
         request = urllib.request.Request(url, body, headers)
         with urllib.request.urlopen(request,timeout=125) as response:
             value=json.load(response)
@@ -458,6 +483,7 @@ def main():
               [rows[id]['msgtype'] for id in ('11', '12', '13')] == ['image', 'file', 'image']
               and all('media_id' not in rows[id].get(rows[id]['msgtype'], {}) for id in ('11','12','13')))
         image_args = {'room_id': room_dir(other_room).name, 'media_id': media_id}
+        time.sleep(0.5)
         check('image ingestion leaves the desktop alone', not open_requests.exists())
         check('a different Room cannot request this media ID',
               mcp_call(home, port, 'messages_get_media', {**image_args, 'room_id': room_dir(direct_room).name}).get('isError')
@@ -527,16 +553,17 @@ def main():
         wait(lambda: cursor() == '15', 'second Room receives image metadata')
         lookup_args = {'room_id': room_dir(direct_room).name,
                        'media_id': next(m['image']['media_id'] for m in messages(direct_room) if m['msgid']=='wecom-local:15')}
-        message_db = target / 'message.db'
-        unavailable_db = target / 'message.db.unavailable'
-        message_db.rename(unavailable_db)
+        with db:
+            db.execute('DELETE FROM message_table WHERE message_id=15')
+        publish(db_path, target)
         try:
             denied = mcp_call(home, port, 'messages_get_media', lookup_args)
-            check('cached bytes require a verifiable source message', denied.get('isError') and lines(open_requests) == attempted_opens)
+            check('cached bytes require a verifiable source message', denied.get('isError') and 'MEDIA_UNAVAILABLE' in denied['text'] and not denied.get('path') and lines(open_requests) == attempted_opens)
         finally:
-            unavailable_db.rename(message_db)
+            insert(15, direct_room, media_envelope(1, cached_md5), typ=14)
+            publish(db_path, target)
         recovered = mcp_call(home, port, 'messages_get_media', lookup_args)
-        check('another authorized Room retrieves its own copy after database recovery',
+        check('another authorized Room retrieves its own copy after source message recovery',
               recovered['status'] == 'available'
               and (room_dir(direct_room) / recovered['path']).read_bytes() == cached_fixture.read_bytes()
               and lines(open_requests) == attempted_opens)
@@ -707,6 +734,10 @@ def main():
         check('Room logs are private', all((p.stat().st_mode & 0o777) == 0o600 for p in home.glob('rooms/*/context/messages.log')))
         stop()
         report['fixtureMessages'] = db.execute('SELECT COUNT(*) FROM message_table').fetchone()[0]
+        resumed = root / 'resumed'
+        resumed.mkdir()
+        insert(24, direct_room, 'received while away')
+        publish(db_path, resumed)
         report['passed'] = True
     except Exception as error:
         report['error'] = repr(error)

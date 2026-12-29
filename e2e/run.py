@@ -59,6 +59,7 @@ def main():
     desktop = aicat / 'bin/aicat-e2e'
     cli = aicat / 'bin/aicat-cli-e2e'
     installer = aicat / 'bin/install-plugin-e2e'
+    env['AICAT_E2E_INSTALLER'] = str(installer)
     (binaries / 'aicat-e2e').symlink_to(desktop)
     wrapper = binaries / 'aicat-cli-e2e'
     wrapper.write_text('#!' + sys.executable + '\nimport os,subprocess,sys\nargs=sys.argv[1:]\nhome=args[args.index("--home")+1]\nsubprocess.run(' + repr([str(installer)]) + '+[home,' + repr(extension) + '],check=True,stdout=sys.stderr)\nos.execv(' + repr(str(cli)) + ',[' + repr(str(cli)) + ']+args)\n')
