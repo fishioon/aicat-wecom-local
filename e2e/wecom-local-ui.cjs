@@ -173,7 +173,7 @@ async function main() {
     const slot = path.join(home, "state/channels/wecom-local", createHash("sha256").update(accountId).digest("hex"));
     const credentialFile = path.join(slot, "account.json");
     const { DatabaseSync } = require("node:sqlite");
-    const cursorDB = new DatabaseSync(path.join(home, "rooms.db"));
+    const cursorDB = new DatabaseSync(path.join(home, "state/rooms.db"));
     const cursor = () => cursorDB.prepare("select cursor from channel_cursors where channel_id='wecom' and source='wecom-local' and account_id=?").get(accountId)?.cursor;
     const detail = page.locator(".extension-detail");
     const addAccount = detail.locator("#add-account");
@@ -347,7 +347,7 @@ async function main() {
     const logBefore = fs.readFileSync(path.join(home, "rooms", room.id, "context/messages.log"), "utf8");
     const outbound = "MCP-ui-status-" + "消息\n".repeat(2200);
     const endpoint = "http://127.0.0.1:" + port + "/mcp";
-    const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + fs.readFileSync(path.join(home, "mcp-token"), "utf8").trim() };
+    const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + fs.readFileSync(path.join(home, "credentials/mcp-token"), "utf8").trim() };
     const init = await fetch(endpoint, {
       method: "POST", headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: "init", method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "wecom-local-e2e", version: "1" } } }),

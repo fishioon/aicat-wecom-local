@@ -12,7 +12,7 @@ root=Path(args.output).resolve();root.mkdir(parents=True,exist_ok=False)
 home=Path(args.home).resolve();room_id=args.room
 c=json.loads((home/'credentials/wecom-local.json').read_text())
 import sqlite3
-with sqlite3.connect(home/'rooms.db') as _conn:
+with sqlite3.connect(home/'state/rooms.db') as _conn:
  _conn.row_factory=sqlite3.Row
  c=dict(_conn.execute("SELECT id,channel,source,conversation FROM rooms WHERE registered=1 AND channel='wecom-local' AND conversation=?",(args.room,)).fetchone())
 source=c['source']

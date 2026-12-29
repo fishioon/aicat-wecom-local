@@ -156,14 +156,15 @@ def write_config(home, port, target, enabled=True, codex=None, account='90071992
         fixture_dir = Path(os.environ.get('AICAT_E2E_FIXTURES', Path(__file__).resolve().parents[2] / 'aicat/e2e/fixtures'))
         (codex.parent/'codex-protocol.cjs').write_bytes((fixture_dir/'codex-protocol.cjs').read_bytes())
         installer = os.environ.get('AICAT_E2E_INSTALLER', str(fixture_dir.parents[1] / 'bin/install-plugin-e2e'))
-        subprocess.run(['node', '-e', """
+        providers = subprocess.check_output(['node', '-e', """
             const [, fixtures, root, home, installer, executable] = process.argv;
-            require(fixtures + '/room-provider.cjs').seedRoomProvider(home);
+            console.log(JSON.stringify(require(fixtures + '/room-provider.cjs').seedRoomProvider(home)));
             const {startWithCodex} = require(fixtures + '/codex-launcher.cjs');
             const exec = require('node:util').promisify(require('node:child_process').execFile);
             delete process.env.AICAT_E2E_PLUGIN_VERSION;
             startWithCodex(root, env => exec(installer, [home, 'codex'], {env}), async () => {}, executable);
-        """, str(fixture_dir), str(codex.parent), str(home), installer, str(codex)], check=True)
+        """, str(fixture_dir), str(codex.parent), str(home), installer, str(codex)])
+        value['providers']=json.loads(providers)
         value['roomDefaults']['agent']='codex'
         value['extensions']['codex']={'defaultModel':'fixture/room-a'}
     (home/'aicat.yaml').write_text(json.dumps(value))
@@ -225,7 +226,7 @@ def mcp_call(home, port, name, arguments, token=None):
     body=json.dumps({'jsonrpc':'2.0','id':'test','method':'tools/call','params':{'name':name,'arguments':arguments}}).encode()
     headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
     if token is not False:
-        headers['Authorization']='Bearer '+(token or (home/'mcp-token').read_text().strip())
+        headers['Authorization']='Bearer '+(token or (home/'credentials/mcp-token').read_text().strip())
     url = 'http://127.0.0.1:'+str(port)+'/mcp'
     init = json.dumps({'jsonrpc':'2.0','id':'init','method':'initialize','params':{
         'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'wecom-local-e2e','version':'1'}
@@ -255,7 +256,7 @@ def mcp_call(home, port, name, arguments, token=None):
 
 
 def seed_cursor(home, target, account='9007199254740995', position='0', baseline=None):
-    with sqlite3.connect(home / 'rooms.db') as db:
+    with sqlite3.connect(home / 'state/rooms.db') as db:
         db.execute("""create table if not exists channel_cursors (
           channel_id text not null, account_id text not null, source text not null, cursor text not null,
           primary key(channel_id,account_id,source))""")
@@ -265,9 +266,9 @@ def seed_cursor(home, target, account='9007199254740995', position='0', baseline
 
 
 def saved_cursor(home):
-    if not (home / 'rooms.db').exists():
+    if not (home / 'state/rooms.db').exists():
         return None
-    with sqlite3.connect(home / 'rooms.db') as db:
+    with sqlite3.connect(home / 'state/rooms.db') as db:
         if not db.execute("select 1 from sqlite_master where type='table' and name='channel_cursors'").fetchone():
             return None
         row = db.execute("select cursor from channel_cursors where channel_id='wecom' and source='wecom-local' and account_id='9007199254740995'").fetchone()
@@ -296,7 +297,7 @@ def main():
     other_peer = 9007199254740998
     other_room = 'S:' + account + '_' + str(other_peer)
     def room_dir(room):
-        with sqlite3.connect(home / 'rooms.db') as db:
+        with sqlite3.connect(home / 'state/rooms.db') as db:
             row = db.execute('SELECT room_id FROM rooms WHERE conversation=?', (room,)).fetchone()
         return home / 'rooms' / row[0]
     (root / 'fixture-key.json').write_text(json.dumps({'key': BASE64_KEY,'accountId':account}))
@@ -728,7 +729,7 @@ def main():
         ext_file_row = next(row for row in messages(other_room) if row.get('msgid') == 'wecom-local:23')
         check_media(ext_file_row, 'file', {'filename': ext_file_name, 'fileext': 'md', 'filesize': len(ext_file_bytes)}, ext_file_name, ext_file_bytes)
         check('Base64 input stays in private credential storage and out of YAML, logs and Room messages', (key_file.stat().st_mode & 0o777) == 0o600 and all(BASE64_KEY not in p.read_text() for p in [home/'aicat.yaml', *root.glob('serve-*.log'), *home.glob('rooms/*/context/messages.log')]))
-        catalog = home / 'rooms.db'
+        catalog = home / 'state/rooms.db'
         check('only the private Room catalog and no WeCom databases remain in app Home',
               list(home.rglob('*.db')) == [catalog] and (catalog.stat().st_mode & 0o777) == 0o600)
         check('Room logs are private', all((p.stat().st_mode & 0o777) == 0o600 for p in home.glob('rooms/*/context/messages.log')))

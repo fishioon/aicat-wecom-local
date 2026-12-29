@@ -19,13 +19,13 @@ def main():
     home,root=Path(args.home).resolve(),Path(args.output).resolve()
     root.mkdir(parents=True,exist_ok=False)
     import sqlite3
-    with sqlite3.connect(home/'rooms.db') as _conn:
+    with sqlite3.connect(home/'state/rooms.db') as _conn:
         _conn.row_factory=sqlite3.Row
         identities=[dict(r) for r in _conn.execute("SELECT id,channel,source,conversation FROM rooms WHERE registered=1 AND channel='wecom-local' AND conversation=?",(args.room,))]
     if args.room_key:identities=[r for r in identities if r['id']==args.room_key]
     assert len(identities)==1,'select exactly one bound Room with --room-key'
     room_id=identities[0]['id']
-    token=(home/'mcp-token').read_text().strip()
+    token=(home/'credentials/mcp-token').read_text().strip()
 
     room=home/'rooms'/room_id
     assert (room/'context/messages.log').is_file(),'the target must already exist in the client Room store'
