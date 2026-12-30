@@ -577,4 +577,12 @@ async function main() {
   }
 }
 
-await main();
+export async function resolveChannelsVideo(eid: string, profile: string | undefined, account: string) {
+  if (!profile || process.platform !== "darwin") throw Error("MEDIA_UNAVAILABLE");
+  const { original } = normalizeSource(undefined, eid);
+  const creds = readNodeCredentials(profile);
+  if (String(creds.uid) !== account) throw Error("ACCOUNT_INACTIVE");
+  return resolvePlayUrl(creds, original, DEFAULT_GATEWAY, DEFAULT_PORT);
+}
+
+if (import.meta.main) await main();

@@ -418,8 +418,9 @@ function sharedCard(content: Buffer) {
       description: feedDesc, link_url: raw, image_url: http(cover) ? cover : "",
     };
     if (!author && !feedDesc) return { type: "link", fields: { link } };
+    const media = /^export\/[A-Za-z0-9_+=/-]{8,2048}$/.test(ids[0]) ? { media_id: ids[0] } : {};
     const item = [
-      { msgtype: "sphfeed", sphfeed: { sph_name: author, feed_desc: feedDesc } },
+      { msgtype: "sphfeed", sphfeed: { sph_name: author, feed_desc: feedDesc, ...media } },
       { msgtype: "link", link },
     ];
     return { type: "mixed", fields: { mixed: { item } } };

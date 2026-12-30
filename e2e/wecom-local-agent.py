@@ -196,7 +196,7 @@ def main():
    external_url='https://x.com/fixture/status/1/photo/1?s=12'
    external_desc='测试外部摘要第一行\n\n测试外部摘要第二行'
    external_card=card_fields('native-external-link',wire(1,external_url.encode())+wire(2,preview.encode())+wire(3,b'')+wire(4,external_desc.encode()))
-   feed_url='https://channels.weixin.qq.com/finder-preview/pages/feed?eid=export%2Ffixture&token=0'
+   feed_url='https://channels.weixin.qq.com/finder-preview/pages/feed?eid=export%2Ffixture123&token=0'
    feed=card_fields('native-channels',wire(1,feed_url.encode())+wire(2,preview.encode())+wire(3,'[视频号]测试视频\n完整说明'.encode())+wire(4,'测试作者'.encode()))
    request=insert('帮我总结下这个视频讲的技术')
    wait(lambda:completed(request),'video summary follow-up reaches the Agent')
@@ -226,11 +226,17 @@ def main():
    mail_notice=card_fields('native-mail-notice',wire(1,b'noreply@example.invalid')+wire(3,'账户验证'.encode())+wire(4,'请验证邮箱'.encode())+wire(9,b'user@example.invalid'),typ=10)
    refund_notice=card_fields('native-refund',wire(1,'已成功退款'.encode())+wire_varint(4,28800),typ=547)
    perm_notice=card_fields('native-perm',wire(1,'管理员已配置权限'.encode())+wire(2,'可使用客户群工具'.encode()),typ=111)
+   feed_id=feed['mixed']['item'][0]['sphfeed']['media_id']
+   feed_ref=json.loads(base64.urlsafe_b64decode(feed_id+'==='))
+   check('Channels media reference identifies the original conversation and message',
+         feed_ref['roomid']==chat and feed_ref['msgid']==feed['msgid'].split(':')[1] and 'key' not in feed_ref)
    check('Channels card keeps its author, description and preview link in distinct typed items',
          feed['msgtype']=='mixed' and feed['mixed']['item']==[
-          {'msgtype':'sphfeed','sphfeed':{'sph_name':'测试作者','feed_desc':'[视频号]测试视频\n完整说明'}},
+          {'msgtype':'sphfeed','sphfeed':{'media_id':feed_id,'sph_name':'测试作者','feed_desc':'[视频号]测试视频\n完整说明'}},
           {'msgtype':'link','link':{'title':'测试视频','description':'[视频号]测试视频\n完整说明','link_url':feed_url,'image_url':preview}}]
          and 'sphfeed' not in feed and 'link' not in feed)
+   channels=fixture.mcp_call(home,port,'messages_get_media',{'room_id':room_id,'media_id':feed['mixed']['item'][0]['sphfeed']['media_id']})
+   check('Channels without a signed-in profile fails without caching partial data',channels.get('isError') and 'MEDIA_UNAVAILABLE' in channels['text'] and not list((home/'rooms'/room_id/'attachments').glob('.media-*')))
    check('native forwarded link exposes its exact original URL and title without synthetic text',forwarded['msgtype']=='link' and forwarded['link']=={'title':'分享的原文标题','link_url':source_url,'image_url':preview} and 'text' not in forwarded and 'media_status' not in forwarded)
    check('native external link with field 2 cover exposes its exact original URL and multiline description',external_card['msgtype']=='link' and external_card['link']=={'description':external_desc,'link_url':external_url,'image_url':preview} and 'text' not in external_card and 'media_status' not in external_card)
    check('weapp card exposes official weapp fields without synthetic text',weapp_card['msgtype']=='weapp' and weapp_card['weapp']=={'title':'测试小程序卡片','description':'测试小程序说明','username':'gh_fixture@app','displayname':'企业微盘'} and 'text' not in weapp_card and 'media_status' not in weapp_card)

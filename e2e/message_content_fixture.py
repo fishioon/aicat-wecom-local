@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import time
 
 
@@ -65,6 +66,18 @@ def verify(card, insert, wait, completed, agent_message, check, wire, number, na
     file_record = card('forwarded-file', record(entry(15, 104, file_payload)), typ=4)
     check('forwarded file uses the same decoder and media retrieval as a direct file',
           fetch(file_record['chatrecord']['item'][0]['file']['media_id']) == file_bytes)
+
+    multi = card('multiple-attachments', record(image, entry(15, 104, file_payload)), typ=4)
+    first, second = multi['chatrecord']['item']
+    a, b = first['image']['media_id'], second['file']['media_id']
+    check('each nested attachment resolves independently', a != b and fetch(b) == file_bytes and fetch(a) == png)
+    ref = json.loads(base64.urlsafe_b64decode(a + '==='))
+    check('multi-media reference only includes the locator and selector', set(ref) == {'v', 'roomid', 'msgid', 'type', 'key'})
+    def encode(**changes):
+        return base64.urlsafe_b64encode(json.dumps({**ref, **changes}, sort_keys=True).encode()).rstrip(b'=').decode()
+    check('new optional fields and field order do not affect resolution', fetch(encode(extra='optional')) == png)
+    for invalid in (ref['msgid'], encode(roomid='R:1234'), encode(msgid='1'), encode(v=1), encode(msgid='9999999999999999999'), encode(key='unrelated'), encode(type='file')):
+        check('ambiguous or unrelated media cannot resolve', mcp(home, port, 'messages_get_media', {'room_id': room_id, 'media_id': invalid}).get('isError'))
 
     voice_bytes = b'#!AMR\nfixture-voice'
     voice_hash = hashlib.md5(voice_bytes).hexdigest()

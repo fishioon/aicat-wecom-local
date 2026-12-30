@@ -12,6 +12,8 @@ import { identityGuard } from "./client-profile";
 import { GroupRemarksReader, compileRemarkPattern, readSenderIdentities } from "./room-remarks";
 import { isGroupRoom, isSystemRoom } from "./content";
 import { stageEmotion, stageFile, stageImage, waitForEmotion, waitForFile, waitForImage } from "./image-cache";
+import { resolveChannelsVideo } from "./channels-resolve";
+import { downloadChannelsVideo } from "./channels-video";
 
 const root = process.env.AICAT_STATE_DIR || path.join(os.tmpdir(), "aicat-wecom-local");
 const token = process.env.AICAT_TOKEN || "";
@@ -54,6 +56,15 @@ function saveConfig(cfg: LocalConfig) {
   const temp = accountFile + ".next";
   fs.writeFileSync(temp, JSON.stringify(cfg), { mode: 0o600 });
   fs.renameSync(temp, accountFile);
+}
+
+function mediaOutput(dir: string) {
+  if (!roomsDir || !path.isAbsolute(dir)) return false;
+  const relative = path.relative(roomsDir, dir);
+  const parts = relative.split(path.sep);
+  if (parts.length !== 3 || !/^[a-zA-Z0-9_-]{1,255}$/.test(parts[0]) ||
+      parts[1] !== "attachments" || !/^\.media-[0-9a-f]{32}$/.test(parts[2])) return false;
+  return fs.realpathSync(dir) === path.join(fs.realpathSync(roomsDir), relative) && fs.readdirSync(dir).length === 0;
 }
 
 async function originalFile(mediaID: string) {
@@ -279,11 +290,22 @@ function createSession(
     return json(receipt.confirmed);
   }
 
-  async function handleGetMedia(reference: string, signal: AbortSignal) {
-    verifyAccount();
+  async function handleGetMedia(reference: string, tmp: string, signal: AbortSignal) {
+    verifyAccount(true);
     const meta = source.resolveMedia(reference);
     if (!meta) return fail("MEDIA_UNAVAILABLE", 404);
     const { roomid, msgtype, mediaID } = meta;
+    if (msgtype === "sphfeed") {
+      try {
+        const url = await resolveChannelsVideo(mediaID, active && path.join(active.profiles, active.selection), local.accountId);
+        verifyAccount(true);
+        const filename = await downloadChannelsVideo(url, tmp, signal);
+        verifyAccount(true);
+        return json({ filename });
+      } catch {
+        return fail("MEDIA_UNAVAILABLE", 404);
+      }
+    }
     const isFile = msgtype === "file" || msgtype === "video" || msgtype === "voice";
     const isEmotion = msgtype === "emotion";
     const cache =
@@ -300,47 +322,34 @@ function createSession(
 
     const stage = isFile ? stageFile : isEmotion ? stageEmotion : stageImage;
     const waitFor = isFile ? waitForFile : isEmotion ? waitForEmotion : waitForImage;
-    const tmp = fs.mkdtempSync(path.join(stateDir, "media-"));
-    try {
-      let staged = await stage(cache, mediaID, tmp);
-      verifyAccount();
-      if (!staged) {
-        const key = msgtype + "\0" + roomid + "\0" + mediaID;
-        let lookup = mediaLookups.get(key);
-        if (!lookup) {
-          const ready = (async () => {
-            await scheduleOpenConversation(roomid);
-            if (paused) return false;
-            return waitFor(cache, mediaID, signal);
-          })();
-          lookup = { ready, callers: 0 };
-          mediaLookups.set(key, lookup);
-        }
-        lookup.callers++;
-        try {
-          if ((await lookup.ready) && !paused) {
-            verifyAccount();
-            staged = await stage(cache, mediaID, tmp);
-            verifyAccount();
-          }
-        } finally {
-          lookup.callers--;
-          if (lookup.callers === 0) mediaLookups.delete(key);
-        }
+    let staged = await stage(cache, mediaID, tmp);
+    verifyAccount();
+    if (!staged) {
+      const key = msgtype + "\0" + roomid + "\0" + mediaID;
+      let lookup = mediaLookups.get(key);
+      if (!lookup) {
+        const ready = (async () => {
+          await scheduleOpenConversation(roomid);
+          if (paused) return false;
+          return waitFor(cache, mediaID, signal);
+        })();
+        lookup = { ready, callers: 0 };
+        mediaLookups.set(key, lookup);
       }
-      if (!staged) return fail("MEDIA_UNAVAILABLE", 404);
-      const full = path.join(tmp, staged.path);
-      const data = fs.readFileSync(full);
-      return new Response(data, {
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(staged.path)).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16))}`,
-          "Cache-Control": "no-store",
-        },
-      });
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      lookup.callers++;
+      try {
+        if ((await lookup.ready) && !paused) {
+          verifyAccount();
+          staged = await stage(cache, mediaID, tmp);
+          verifyAccount();
+        }
+      } finally {
+        lookup.callers--;
+        if (lookup.callers === 0) mediaLookups.delete(key);
+      }
     }
+    if (!staged) return fail("MEDIA_UNAVAILABLE", 404);
+    return json({ filename: staged.path });
   }
 
   async function handle(request: Request, route: string, url: URL) {
@@ -391,8 +400,9 @@ function createSession(
     if (request.method === "GET" && route === "media") {
       checkSessionAuth(request);
       const mediaID = url.searchParams.get("media_id") ?? "";
-      if (!mediaID) return fail("INVALID_REQUEST", 400);
-      return handleGetMedia(mediaID, request.signal);
+      const output = url.searchParams.get("output_dir") ?? "";
+      if (!mediaID || !mediaOutput(output)) return fail("INVALID_REQUEST", 400);
+      return handleGetMedia(mediaID, output, request.signal);
     }
 
     if (request.method === "POST" && route === "messages") {
@@ -447,7 +457,7 @@ async function connect(request: Request) {
   }
   return json({
     channel_id: "wecom", ...display, organization_id: local.corpId, name: "企业微信客户端", token: token.toString(),
-    capabilities: ["rooms", "send", "media", "local_file"], account_id: local.accountId,
+    capabilities: ["rooms", "send", "media", "local_media", "local_file"], account_id: local.accountId,
   });
 }
 

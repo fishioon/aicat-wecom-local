@@ -8,6 +8,7 @@
   "files": [
     "index.ts",
     "channels-resolve.ts",
+    "channels-video.ts",
     "account.ts",
     "source.ts",
     "presentation.ts",

@@ -486,8 +486,11 @@ def main():
         image_args = {'room_id': room_dir(other_room).name, 'media_id': media_id}
         time.sleep(0.5)
         check('image ingestion leaves the desktop alone', not open_requests.exists())
-        check('a different Room cannot request this media ID',
-              mcp_call(home, port, 'messages_get_media', {**image_args, 'room_id': room_dir(direct_room).name}).get('isError')
+        ref = json.loads(base64.urlsafe_b64decode(media_id + '==='))
+        assert ref == {'v': 2, 'roomid': other_room, 'msgid': '9'}
+        forged = base64.urlsafe_b64encode(json.dumps({**ref, 'roomid': direct_room}).encode()).decode().rstrip('=')
+        check('message absent from the named conversation is rejected before a desktop lookup',
+              mcp_call(home, port, 'messages_get_media', {**image_args, 'media_id': forged}).get('isError')
               and not open_requests.exists())
         open_request = {'searchName': 'project@example.test'}
         started = time.monotonic()
@@ -549,6 +552,9 @@ def main():
               and (animation_dir / cached_result['path']).read_bytes() == cached_fixture.read_bytes()
               and 'frames' not in cached_result
               and lines(open_requests) == attempted_opens)
+        forwarded = mcp_call(home, port, 'messages_get_media', {**cached_args, 'room_id': room_dir(direct_room).name})
+        check('the same reference resolves in the receiving Room and caches independently',
+              forwarded['status'] == 'available' and (room_dir(direct_room) / forwarded['path']).read_bytes() == cached_fixture.read_bytes())
         insert(15, direct_room, media_envelope(1, cached_md5), typ=14)
         publish(db_path, target)
         wait(lambda: cursor() == '15', 'second Room receives image metadata')

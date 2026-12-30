@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
 import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
 import { acceptsMessage, matchesOutgoingFile, messageBody, replyClientID } from "./content";
@@ -40,9 +39,29 @@ function* mediaFields(message: Record<string, unknown>): Generator<{ msgtype: st
   }
 }
 
-function mediaReference(row: Row, msgtype: string, cacheKey: string) {
-  const key = createHash("sha256").update([row.conversation_id, msgtype, cacheKey].join("\0")).digest("base64url");
-  return String(row.message_id) + "." + key;
+type MediaRef = { v: 2; roomid: string; msgid: string; type?: string; key?: string };
+
+function assignMediaIDs(message: Message, msgid: string) {
+  const fields = [...mediaFields(message)];
+  for (const { msgtype, body } of fields) {
+    const ref: MediaRef = { v: 2, roomid: message.roomid, msgid };
+    if (fields.length > 1) {
+      ref.type = msgtype;
+      ref.key = body.media_id;
+    }
+    body.media_id = Buffer.from(JSON.stringify(ref)).toString("base64url");
+  }
+}
+
+function parseMediaID(input: string): MediaRef | undefined {
+  if (!/^[A-Za-z0-9_-]{1,4096}$/.test(input)) return;
+  try {
+    const { v, roomid, msgid, type, key } = JSON.parse(Buffer.from(input, "base64url").toString());
+    if (v !== 2 || typeof roomid !== "string" || !roomid || typeof msgid !== "string" ||
+        !/^[1-9][0-9]{0,18}$/.test(msgid) || BigInt(msgid) > 9223372036854775807n) return;
+    if ((type !== undefined || key !== undefined) && (typeof type !== "string" || typeof key !== "string")) return;
+    return { v, roomid, msgid, type, key };
+  } catch {}
 }
 
 const stamp = (files: string[]) =>
@@ -186,9 +205,7 @@ export class Source {
             ? { mention_ids: segments.mentionIds }
             : {}),
         };
-        for (const { msgtype, body } of mediaFields(message)) {
-          body.media_id = mediaReference(row, msgtype, body.media_id);
-        }
+        assignMediaIDs(message, String(row.message_id));
         this.presentation.observe(row.conversation_id, row.sender_id);
         result.push({
           message,
@@ -218,20 +235,20 @@ export class Source {
   }
 
   resolveMedia(reference: string) {
-    const match = /^([1-9][0-9]{0,18})\.[a-zA-Z0-9_-]{43}$/.exec(reference);
-    if (!match || BigInt(match[1]) > 9223372036854775807n) return;
+    const ref = parseMediaID(reference);
+    if (!ref) return;
     this.refresh();
     const row = this.db!.query(
-      "SELECT message_id,conversation_id,sender_id,send_time,content_type,content FROM message_table WHERE message_id=?",
-    ).get(BigInt(match[1])) as Row | null;
+      "SELECT message_id,conversation_id,sender_id,send_time,content_type,content FROM message_table WHERE message_id=? AND conversation_id=?",
+    ).get(BigInt(ref.msgid), ref.roomid) as Row | null;
     if (!row || !acceptsMessage(row.conversation_id, row.sender_id, this.config.accountId) || row.content.length > 8 << 20) return;
     const millis = Number(row.send_time * 1000n);
     const parsed = messageBody(Number(row.content_type), Buffer.from(row.content), { millis, depth: 0 });
-    for (const { msgtype, body } of mediaFields({ msgtype: parsed.type, ...parsed.fields })) {
-      if (mediaReference(row, msgtype, body.media_id) === reference) {
-        return { roomid: row.conversation_id, msgtype, mediaID: body.media_id };
-      }
-    }
+    const fields = [...mediaFields({ msgtype: parsed.type, ...parsed.fields })];
+    const match = ref.key === undefined
+      ? fields.length === 1 && fields[0]
+      : fields.find(({ msgtype, body }) => msgtype === ref.type && body.media_id === ref.key);
+    if (match) return { roomid: row.conversation_id, msgtype: match.msgtype, mediaID: match.body.media_id };
   }
 
   confirmedFile(roomid: string, after: bigint, filename: string, md5: string) {
