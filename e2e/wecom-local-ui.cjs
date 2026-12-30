@@ -450,6 +450,10 @@ async function main() {
     await otherRow.locator("button.account-name").click();
     await wait(async () => await detail.locator("#extension-settings-page").getAttribute("data-extension") === next.id);
     assert(await detail.locator("#account-triggers").isVisible());
+    const defaults = (await rpc("State")).messageChannels[next.id].triggerDefaults;
+    assert.equal(defaults.direct.prompt, "");
+    assert.equal(defaults.group.prompt, "");
+    report.checks.push("new accounts leave both direct and group instructions empty");
     assert.equal(await page.locator("dialog[open]").count(),0);
     report.checks.push("single and multiple accounts use the same controls and both waiting and active accounts have selectable settings");
     assert.equal((await rpc("ReadExtensionConfig", [next.id])).settings?.group_remark_pattern, undefined);

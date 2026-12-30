@@ -48,7 +48,8 @@ async function process_(thread){
   const config=threads.get(thread);
   const history=fs.readFileSync(path.join(config.cwd,'context/messages.log'),'utf8').trim().split('\n').map(JSON.parse);
   const source=history.find(row=>row.msgid===message.reply_to);
-  if(source?.link?.image_url && !source.link.link_url && config.developerInstructions.includes('得到答复前不要写入知识库')){
+  const guide=path.resolve(config.cwd,'../../cache/message-format.md');
+  if(source?.link?.image_url && !source.link.link_url && config.developerInstructions.includes(guide) && fs.readFileSync(guide,'utf8').includes('image_url')){
    await tool('messages_send',{target_room_id:turn.room,text:'要收藏这张图片，还是发文章链接或正文？'});
    return finish(thread);
   }

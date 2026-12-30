@@ -55,6 +55,11 @@ def main():
  def submissions():return lines(root/'submissions.jsonl')
  def trace():return lines(root/'codex-trace.jsonl')
  def contexts():return [x for f in home.glob('rooms/*/context/messages.log') if f.is_file() for x in lines(f)]
+ def guide_for(room_id):
+  guide=home/'cache'/'message-format.md'
+  instructions=[x['params']['developerInstructions'] for x in trace() if x.get('method') in ('thread/start','thread/resume') and x['params']['cwd']==str(home/'rooms'/room_id)]
+  assert instructions and all(str(guide) in text and 'Room prompt:' not in text for text in instructions)
+  return guide.read_text()
  def agent_message(id):
   for event in trace():
    if event.get('method') in ('turn/start','turn/steer'):
@@ -137,7 +142,8 @@ def main():
     check(kind+' '+str(typ)+' keeps verified fields through encrypted DB, Room and Agent',stored['msgtype']==kind and incoming['msgtype']==kind and stored[kind]==body and incoming[kind]==body and 'text' not in stored and 'text' not in incoming)
     payment_settled()
    check('new admitted direct Room processes payment without manually enabling automation',fixture.room_of(port,chat)['settings']['automatic'])
-   check('payment instructions distinguish pending, received and unknown redpacket claim status',any('transfer.status=pending' in x.get('params',{}).get('developerInstructions','') and '平台消息不代表你已执行收款或业务充值' in x.get('params',{}).get('developerInstructions','') for x in trace()))
+   payments=guide_for(fixture.room_of(port,chat)['id'])
+   check('shared message reference describes receipt states and amounts',all(term in payments for term in ('transfer.status','pending','received','amount_fen','redpacket.totalamount')))
    count=len(turns());sent=len(submissions());own=insert(transfer(2,2000),typ=589,own=True)
    wait(lambda:any(m['msgid']=='wecom-local:'+own for m in contexts()),'own receipt persisted');payment_settled()
    check('own collection receipt is preserved without triggering a reply loop',len(turns())==count and len(submissions())==sent and next(m for m in contexts() if m['msgid']=='wecom-local:'+own)['transfer']['status']=='received')
@@ -200,11 +206,8 @@ def main():
    feed=card_fields('native-channels',wire(1,feed_url.encode())+wire(2,preview.encode())+wire(3,'[视频号]测试视频\n完整说明'.encode())+wire(4,'测试作者'.encode()))
    request=insert('帮我总结下这个视频讲的技术')
    wait(lambda:completed(request),'video summary follow-up reaches the Agent')
-   check('video summary follow-up reaches the Room Agent with Channels playback guidance',
-         agent_message(request)['text']['content']=='帮我总结下这个视频讲的技术'
-         and any(frame.get('method') in ('thread/start','thread/resume')
-                 and all(term in frame['params']['developerInstructions'] for term in ('roomid: '+room_id,'sphfeed','播放原卡片'))
-                 for frame in trace()))
+   guide=guide_for(room_id)
+   check('video follow-up references the shared media guide',agent_message(request)['text']['content']=='帮我总结下这个视频讲的技术' and all(term in guide for term in ('sphfeed.media_id','messages_get_media')))
    weapp_card=card_fields('native-weapp',wire(107,wire(1,b'gh_fixture@app')+wire(7,'测试小程序卡片'.encode())+wire(8,'测试小程序说明'.encode())+wire(10,'企业微盘'.encode())),typ=78)
    shop_url='https://channels.weixin.qq.com/shop?productId=1'
    shop_card=card_fields('native-shop',wire(8,preview.encode())+wire(9,'测试课程'.encode())+wire(13,'测试店铺'.encode())+wire(50,wire(2,shop_url.encode())),typ=597)
@@ -262,7 +265,7 @@ def main():
     check(label+' preserves an explicit URL and never invents an article link',partial['msgtype']=='link' and partial['link'].get('link_url','')==(preview if label=='preview as target' else '') and partial['link']['image_url']==preview and 'text' not in partial and 'media_status' not in partial)
    request=insert('存到我的知识库',extra=quote('preview only'))
    wait(lambda:completed(request) and echoed('要收藏这张图片，还是发文章链接或正文？'),'preview clarification reaches the outgoing channel')
-   check('Agent received the confirmation rule in trusted Room instructions',any('得到答复前不要写入知识库' in frame.get('params',{}).get('developerInstructions','') for frame in trace()))
+   check('Room inherits no WeCom prompt and uses the shared link fields',not fixture.room_of(port,chat)['settings'].get('prompt') and all(term in guide_for(room_id) for term in ('link_url','image_url')))
    insert('outside',room=group_chat,own=True,client_id='outside')
    insert('dupe one',own=True,client_id='dupe')
    insert('dupe two',own=True,client_id='dupe')
