@@ -38,7 +38,7 @@ function validPosition(value: unknown): value is string {
 
 const directory = (id: string) => path.join(root, createHash("sha256").update(id).digest("hex"));
 const roomsDir = process.env.AICAT_ROOMS_DIR;
-type RecentRequest = { createdAt: number; confirmed?: { msgid?: string } };
+type RecentRequest = { createdAt: number; error?: unknown };
 function readSavedConfig(id: string): Partial<LocalConfig> {
   const accountFile = path.join(directory(id), "account.json");
   try {
@@ -67,7 +67,7 @@ function mediaOutput(dir: string) {
   return fs.realpathSync(dir) === path.join(fs.realpathSync(roomsDir), relative) && fs.readdirSync(dir).length === 0;
 }
 
-async function originalFile(mediaID: string) {
+function originalFile(mediaID: string) {
   if (!roomsDir || !path.isAbsolute(roomsDir) || !mediaID.startsWith("file:///")) return;
   try {
     const url = new URL(mediaID);
@@ -83,12 +83,8 @@ async function originalFile(mediaID: string) {
     }
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || !stat.size || stat.size > maxFile) return;
-    const hash = createHash("md5");
-    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-    const current = fs.lstatSync(file);
-    if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino ||
-        current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) return;
-    return { file, md5: hash.digest("hex") };
+    fs.accessSync(file, fs.constants.R_OK);
+    return file;
   } catch {
     return;
   }
@@ -183,18 +179,6 @@ function createSession(
     return run;
   }
 
-  async function waitForFileReceipt(db: Source, roomid: string, after: bigint, file: string, md5: string, signal: AbortSignal) {
-    const deadline = performance.now() + 10_000;
-    while (!signal.aborted && !paused) {
-      verifyAccount();
-      const id = db.confirmedFile(roomid, after, path.basename(file), md5);
-      if (id) return id;
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) break;
-      await sleep(Math.min(remaining, 500), undefined, { signal }).catch(() => {});
-    }
-  }
-
   function checkSessionAuth(request: Request) {
     const auth = request.headers.get("authorization") ?? "";
     if (!auth.startsWith("Bearer ")) throw Error("SERVICE_UNAUTHORIZED");
@@ -266,28 +250,29 @@ function createSession(
       if (now - entry.createdAt > 600_000) recentRequests.delete(id);
     }
     const previous = recentRequests.get(body.request_id);
-    if (previous) return previous.confirmed ? json(previous.confirmed) : fail("LOCAL_SEND_UNCONFIRMED", 503);
-    if (request.signal.aborted) return fail("LOCAL_SEND_ABORTED", 503);
-    if (body.msgtype === "text") {
-      await sender.send(body);
-      recentRequests.set(body.request_id, { createdAt: now, confirmed: {} });
+    if (previous) {
+      if ("error" in previous) throw previous.error;
       return json({});
     }
-    if (body.msgtype !== "file" || typeof body.file?.media_id !== "string") return fail("INVALID_REQUEST", 400);
-    const original = await originalFile(body.file.media_id);
-    if (!original) return fail("MEDIA_UNAVAILABLE", 400);
-    checkSessionAuth(request);
+    let payload;
+    if (body.msgtype === "text") {
+      payload = body;
+    } else if (body.msgtype === "file" && typeof body.file?.media_id === "string") {
+      const file = originalFile(body.file.media_id);
+      if (!file) return fail("MEDIA_UNAVAILABLE", 400);
+      payload = { roomid: body.roomid, msgtype: "file", file: { path: file } };
+    } else {
+      return fail("INVALID_REQUEST", 400);
+    }
     if (request.signal.aborted) return fail("LOCAL_SEND_ABORTED", 503);
-
-    const db = source;
-    const after = BigInt(db.latestPosition());
-    const receipt: RecentRequest = { createdAt: now };
-    recentRequests.set(body.request_id, receipt);
-    await sender.send({ roomid: body.roomid, msgtype: "file", file: { path: original.file } });
-    const msgid = await waitForFileReceipt(db, body.roomid, after, original.file, original.md5, request.signal);
-    if (!msgid) return fail("LOCAL_SEND_UNCONFIRMED", 503);
-    receipt.confirmed = { msgid };
-    return json(receipt.confirmed);
+    try {
+      await sender.send(payload);
+    } catch (error) {
+      recentRequests.set(body.request_id, { createdAt: now, error });
+      throw error;
+    }
+    recentRequests.set(body.request_id, { createdAt: now });
+    return json({});
   }
 
   async function handleGetMedia(reference: string, tmp: string, signal: AbortSignal) {

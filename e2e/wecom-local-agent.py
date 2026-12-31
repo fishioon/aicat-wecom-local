@@ -414,16 +414,16 @@ def main():
   receipt=next(r['result'] for r in trace()[mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_send')
   submission=submissions()[-1]
   expected=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=')
-  check('Agent sends one Room image with the correct bytes and confirms its outgoing database row',
+  check('Agent submits one Room image with the correct bytes and ingests the echo independently',
         len(submissions())==before+1 and submission['searchName']==peer_email and submission['sha256']==hashlib.sha256(expected).hexdigest()
-        and receipt['status']=='sent' and any(m['msgid']==receipt['msgid'] and m['msgtype']=='image' for m in contexts())
+        and receipt['status']=='sent' and not receipt.get('msgid')
         and Path(submission['filePath'])==home/'rooms'/room_id/'output'/('回复-'+image+'.png') and Path(submission['filePath']).read_bytes()==expected)
   (root/'skip-image-echo').touch()
   before=len(submissions());mark=len(trace())
-  unconfirmed=insert('发一张图');wait(lambda:completed(unconfirmed),'image without a database echo')
-  failed_receipt=next(r['result'] for r in trace()[mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_send')
-  check('A missing outgoing image row remains unknown without resubmission',
-        failed_receipt['status']=='unknown' and len(submissions())==before+1 and Path(submissions()[-1]['filePath']).is_file()
+  no_echo=insert('发一张图');wait(lambda:completed(no_echo),'image without a database echo')
+  no_echo_receipt=next(r['result'] for r in trace()[mark:] if r.get('kind')=='mcp_result' and r['name']=='messages_send')
+  check('Agent receives sent without an outgoing image row or resubmission',
+        no_echo_receipt['status']=='sent' and not no_echo_receipt.get('msgid') and len(submissions())==before+1 and Path(submissions()[-1]['filePath']).is_file()
         and submissions()[-1]['filePath']!=submission['filePath'] and Path(submission['filePath']).read_bytes()==expected)
   gif_bytes=base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')
   gif_hash=hashlib.md5(gif_bytes).hexdigest()

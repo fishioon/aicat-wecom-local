@@ -55,7 +55,7 @@ def main():
     mode = root/'script-mode'
     mode.write_text('normal')
     script = root/'fake-send'
-    script.write_text('#!/usr/bin/python3\nimport json,sys,time\nfrom pathlib import Path\nroot=Path('+repr(str(root))+')\nrequest=json.load(sys.stdin)\nwith (root/"script-requests.jsonl").open("a") as f:f.write(json.dumps(request)+"\\n")\nmode=(root/"script-mode").read_text()\nif mode=="hold":time.sleep(60)\nif mode=="slow":time.sleep(2)\nif mode=="fail":\n print(request["text"]+" "+request["searchName"],file=sys.stderr)\n sys.exit(23)\nprint("submitted")\n')
+    script.write_text('#!/usr/bin/python3\nimport json,sys,time\nfrom pathlib import Path\nroot=Path('+repr(str(root))+')\nrequest=json.load(sys.stdin)\nwith (root/"script-requests.jsonl").open("a") as f:f.write(json.dumps(request)+"\\n")\nmode=(root/"script-mode").read_text()\nif mode=="hold":time.sleep(60)\nif mode=="slow":time.sleep(2)\nif mode=="fail":\n print((request.get("text") or request["filePath"])+" "+request["searchName"],file=sys.stderr)\n sys.exit(23)\nprint("submitted")\n')
     script.chmod(0o700)
     plain = root/'plain-fixture.db'
     db = sqlite3.connect(plain)
@@ -74,11 +74,11 @@ def main():
                                    external_remarks={9007199254740998: ('', unnamed_remark or '')})
     write_contacts(work_emails={})
     next_id = 1
-    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False, raw=None, sender_id=None, confirmed=True):
+    def insert(text, room=test_room, flag=83886080, typ=0, outgoing=False, raw=None, sender_id=None):
         nonlocal next_id
         if sender_id is None:
             sender_id = 9007199254740995 if outgoing else (int(room.rsplit('_', 1)[1]) if room.startswith('S:') else 0)
-        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id if confirmed else 0,next_id,sender_id,room,typ,int(time.time()),flag,raw if raw is not None else native_proto(text)))
+        db.execute('INSERT INTO message_table VALUES (?,?,?,?,?,?,?,?,?)',(next_id,next_id,next_id,sender_id,room,typ,int(time.time()),flag,raw if raw is not None else native_proto(text)))
         next_id += 1
         db.commit()
         fixture.publish(plain,target)
@@ -293,33 +293,25 @@ def main():
         workspace=home/'rooms'/room_id
         (workspace/'output').mkdir(exist_ok=True)
         files={'示例，信件 #1 + 50%25.html':b'<!doctype html>'+b'x'*6691,'原始.bin':b'not an image\x00'+b'x'*(11<<20),'动图.gif':base64.b64decode('R0lGODlhBAADAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAABAADAID/AAAAAP8CA4SPVgAh+QQADAAAACwAAAAABAADAID/AAAAAP8CA4yPVgA7')}
-        def file_payload(name,content):
-            return (presentation_fixture.field(2,name.encode())+b'\x20'+presentation_fixture.varint(len(content))
-                    +presentation_fixture.field(10,hashlib.md5(content).hexdigest().encode()))
+        files['淡定 2027.mp4']=b'\x00\x00\x00\x18ftypmp42'+b'x'*(15<<20)
         for name,content in files.items():
             file=workspace/'output'/name;file.write_bytes(content)
             identity=file.stat()
-            raw=file_payload(name,content)
-            insert('',typ=102,outgoing=True,raw=raw)
             before=len(submitted())
-            pending=executor.submit(fixture.mcp_call,home,port,'messages_send',{'target_room_id':room_id,'file':{'path':'output/'+name}})
-            wait(lambda:len(submitted())==before+1,'file submission')
-            sent_path=Path(submitted()[-1]['filePath'])
-            insert('',typ=102,outgoing=True,raw=raw,confirmed=False)
-            insert('',typ=102,raw=raw)
-            insert('',room=group_room,typ=102,outgoing=True,raw=raw)
-            insert('',typ=102,outgoing=True,raw=raw[:-32]+b'0'*32)
-            time.sleep(.7)
-            check('client can still open the original after script exit: '+name,
-                  sent_path==file and sent_path.read_bytes()==content and not pending.done())
-            if name.endswith('.gif'):
-                echo=insert('',typ=29,outgoing=True,raw=presentation_fixture.field(6,hashlib.md5(content).hexdigest().encode()))
-            else:
-                echo=insert('',typ=102,outgoing=True,raw=raw)
-            result=pending.result(timeout=20)
-            check('only a matching new outgoing attachment confirms the submission: '+name+' '+json.dumps(result,ensure_ascii=False),
-                  result.get('status')=='sent' and result.get('msgid')==echo and os.path.samestat(identity,file.stat())
-                  and len(submitted())==before+1 and submitted()[-1]['searchName']==email and file.read_bytes()==content)
+            started=time.monotonic()
+            result=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':'output/'+name}})
+            elapsed=time.monotonic()-started
+            check(f'file submitted once without a database echo in {elapsed:.2f}s: {name}',
+                  result.get('status')=='sent' and not result.get('msgid') and elapsed<5
+                  and len(submitted())==before+1 and submitted()[-1]=={'searchName':email,'filePath':str(file)}
+                  and os.path.samestat(identity,file.stat()) and file.read_bytes()==content)
+        mode.write_text('fail')
+        before=len(submitted())
+        failure=fixture.mcp_call(home,port,'messages_send',{'target_room_id':room_id,'file':{'path':'output/淡定 2027.mp4'}})
+        check('file script failure is reported without retrying or leaking the path or target',
+              failure['status']=='unknown' and 'LOCAL_SEND_SCRIPT_FAILED' in failure.get('error','')
+              and '淡定' not in str(failure) and email not in str(failure) and len(submitted())==before+1)
+        mode.write_text('slow')
         presentation_fixture.snapshot(root,{group_room:'ai.附件验收'})
         name='示例，信件 #1 + 50%25.html'
         original=home/'rooms'/group_id/'output'/name
@@ -328,12 +320,12 @@ def main():
         before=len(submitted())
         pending=executor.submit(fixture.mcp_call,home,port,'messages_send',{'target_room_id':group_id,'file':{'path':'output/'+name}})
         wait(lambda:len(submitted())==before+1,'group attachment submission')
-        unconfirmed=Path(submitted()[-1]['filePath'])
-        insert('',room=group_room,typ=102,outgoing=True,confirmed=False,raw=file_payload(name,files[name]))
-        result=pending.result(timeout=20)
-        check('a group attachment without a server ID remains unknown and available, with no retry',
-              result.get('status')=='unknown' and not result.get('msgid') and len(submitted())==before+1
-              and submitted()[-1]['searchName']=='ai.附件验收' and unconfirmed==original and unconfirmed.read_bytes()==files[name])
+        check('a file is not reported sent while the script is running',not pending.done())
+        result=pending.result(timeout=5)
+        check('a group attachment returns sent after script completion without a server ID or retry',
+              result.get('status')=='sent' and not result.get('msgid') and len(submitted())==before+1
+              and submitted()[-1]=={'searchName':'ai.附件验收','filePath':str(original)} and original.read_bytes()==files[name])
+        mode.write_text('normal')
         outside=root/'outside.bin';outside.write_bytes(b'outside')
         (workspace/'other-room').symlink_to(original.parent,target_is_directory=True)
         (workspace/'outside-link').symlink_to(outside)

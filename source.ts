@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { openDatabase, type Database } from "./sqlite";
 import { PresentationReader } from "./presentation";
-import { acceptsMessage, matchesOutgoingFile, messageBody, replyClientID } from "./content";
+import { acceptsMessage, messageBody, replyClientID } from "./content";
 
 export type LocalConfig = {
   accountId: string;
@@ -251,20 +251,7 @@ export class Source {
     if (match) return { roomid: row.conversation_id, msgtype: match.msgtype, mediaID: match.body.media_id };
   }
 
-  confirmedFile(roomid: string, after: bigint, filename: string, md5: string) {
-    this.refresh();
-    const rows = this.db!.query<Pick<Row, "message_id" | "content_type" | "content">>(
-      `SELECT message_id,content_type,content FROM message_table
-       WHERE message_id>? AND conversation_id=? AND sender_id=? AND server_id>0
-       AND length(content) BETWEEN 1 AND 8388608 ORDER BY message_id DESC LIMIT 50`,
-    ).iterate(after, roomid, BigInt(this.config.accountId));
-    for (const row of rows) {
-      if (matchesOutgoingFile(Number(row.content_type), Buffer.from(row.content), filename, md5))
-        return `wecom-local:${row.message_id}`;
-    }
-  }
-
-  latestPosition(): string {
+  private latestPosition(): string {
     this.refresh();
     return String(
       (
